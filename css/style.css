@@ -1516,11 +1516,12 @@ body.more-open .tabbar button[aria-selected="true"]:not(.more-tab) svg { backgro
 .sales .tabbar button.admin-only { display: none; }
 
 /* ---------- 表格（電腦版的設備、維修，見 list.js 的 schema.table） ---------- */
-/* 表格模式的頁（list.js 的 as-table，沒有符合的資料時也是）：整頁不捲，一個視窗高；標題、搜尋、篩選照自己的高度排，表格的框佔剩下的，只有框裡面捲 */
+/* 表格模式的頁（list.js 的 as-table，沒有符合的資料時也是）：整頁不捲，一個視窗高；標題、搜尋、篩選照自己的高度排，表格的框佔剩下的，只有框裡面捲
+   看的是表格外面每一層都沒有藏起來：合約頁的清單包在另一層裡，切到別的頁時只有外面那層藏起來，只看最近的那一層會以為合約還開著，別的頁就不能捲 */
 @media (min-width: 960px) {
-  body:has(.panel:not([hidden]) .as-table) { overflow: hidden; }
-  .app:has(.panel:not([hidden]) .as-table) { display: flex; flex-direction: column; max-width: 1280px; height: 100vh; height: 100dvh; padding-bottom: 24px; }
-  .app:has(.panel:not([hidden]) .as-table) #panels,
+  body:has(.as-table:not([hidden] *)) { overflow: hidden; }
+  .app:has(.as-table:not([hidden] *)) { display: flex; flex-direction: column; max-width: 1280px; height: 100vh; height: 100dvh; padding-bottom: 24px; }
+  .app:has(.as-table:not([hidden] *)) #panels,
   .panel:has(.as-table),
   .list.as-table { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 }
@@ -1551,6 +1552,7 @@ body.more-open .tabbar button[aria-selected="true"]:not(.more-tab) svg { backgro
 /* 長的字：只寫一行、多的「…」，分掉剩下的寬度 */
 .tbl .clip { max-width: 0; width: 40%; overflow: hidden; text-overflow: ellipsis; }
 .tbl td.main { font-weight: 600; }
+.tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
 .tbl td.none { color: var(--muted); }
 .tbl td.tag { width: 1%; }
 .tbl td.warn { color: var(--warn); font-weight: 600; }
