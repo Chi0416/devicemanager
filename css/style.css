@@ -1551,7 +1551,6 @@ body.more-open .tabbar button[aria-selected="true"]:not(.more-tab) svg { backgro
 /* 長的字：只寫一行、多的「…」，分掉剩下的寬度 */
 .tbl .clip { max-width: 0; width: 40%; overflow: hidden; text-overflow: ellipsis; }
 .tbl td.main { font-weight: 600; }
-.tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
 .tbl td.none { color: var(--muted); }
 .tbl td.tag { width: 1%; }
 .tbl td.warn { color: var(--warn); font-weight: 600; }

@@ -261,27 +261,6 @@ const reportField = () => ({
 });
 // 紀錄列表上方選月份；同一個月裡照日期排，新的在上面（同一天的照新增的先後）
 const recordMonth = key => ({ key, unit: 'month', label: '月份', then: key });
-// 表格裡位置、設備那一格（和卡片最上面那一排一樣，見 records.js 的 recordCells）
-const cellOf = (r, label, table = 'readings') => {
-  const c = Records.recordCells(table, r).find(x => x.label === label);
-  return c ? { text: c.value, warn: c.warn } : '';
-};
-// 抄表表格的張數：use 使用量、count 計數器；算不出來的寫「—」，比上次少橘字（和卡片一樣，見 records.js 的 readingCols）
-const countOf = (r, label, k) => {
-  const c = Records.readingCols(r).find(x => x.label === label);
-  if (!c || c[k] === '—') return '';
-  return k === 'use' ? { text: c.use, warn: c.tone === 'warn' } : c.count;
-};
-
-// 合約表格的備註：狀態異常寫原因；不然寫紙本還沒簽回、抄表週期和日期
-const contractRemark = r => {
-  const issue = Records.contractIssue(r);
-  if (issue) return { text: issue, warn: true };
-  const out = Records.contractOutText(r);
-  const read = [r.cycle, Records.firstLine(r.readDay)].filter(Boolean).join(' ');
-  return { text: [out?.text, read && `抄表 ${read}`].filter(Boolean).join('・'), warn: !!out?.warn };
-};
-
 // 位置：存位置編號（L0001），畫面上寫名稱（見 records.js 的 placeName）
 const placeField = (key, label, more = {}) => ({
   key, label, type: 'ref', ref: 'locations', format: v => Records.placeName(v), ...more,
@@ -496,18 +475,6 @@ const SCHEMAS = {
       'adminStatus', 'developer', 'signer', 'taker', 'outDate', 'backDate'],
     period: { ...recordMonth('signDate'), date: r => Records.contractDate(r) },
     card: { title: r => Records.firstLine(r.content) || (r.rent ? `月租 ${U.fmtNum(r.rent)} 元` : '合約'), grid: [] },
-    // 電腦版的表格：不分組，照到期日排（和卡片一樣）；到期日快到、過了橘字
-    //   備註：狀態異常寫原因（橘字）；不然寫紙本還沒簽回、抄表
-    table: [
-      { label: '位置', text: r => cellOf(r, '位置', 'contracts'), main: true, clip: true },
-      { label: '合約內容', text: r => Records.firstLine(r.content), clip: true },
-      { key: 'rent', num: true },
-      { label: '開始日', text: r => U.fmtDate(Records.contractDate(r)) },
-      { label: '到期日', text: r => Records.endText(r) || '' },
-      { label: '行政狀態', tag: true },
-      { label: '備註', text: r => contractRemark(r), clip: true },
-    ],
-    tableFlat: true,
     status: r => Records.contractStatus(r),
     statusHead: true,
     note: r => Records.contractNote(r),
@@ -583,18 +550,6 @@ const SCHEMAS = {
     period: { key: 'month', unit: 'month', label: '結算月份', then: 'date', fallback: 'date', emptyHead: '結算月份空白' },
     // 卡片：標題寫哪天抄（列表依結算月份分組），右上角裝機抄表、順便抄；下面黑白、彩色兩欄（使用量、計數器），最下面備註
     card: { title: r => (r.date ? `${U.fmtDate(r.date)} 抄` : '抄表'), grid: [], cols: r => Records.readingCols(r) },
-    // 電腦版的表格：卡片上的都有；位置、設備是抄表那天的；使用量（比上次少、算不出來的和卡片一樣）、計數器分開排，數字靠右
-    table: [
-      { key: 'date' },
-      { label: '位置', text: r => cellOf(r, '位置'), clip: true },
-      { label: '設備', text: r => cellOf(r, '設備'), main: true },
-      { label: '黑白用量', text: r => countOf(r, '黑白', 'use'), num: true },
-      { label: '彩色用量', text: r => countOf(r, '彩色', 'use'), num: true },
-      { label: '黑白計數器', text: r => countOf(r, '黑白', 'count'), num: true },
-      { label: '彩色計數器', text: r => countOf(r, '彩色', 'count'), num: true },
-      { label: '', tag: true },
-      { label: '備註', text: r => Records.workLine(r), clip: true },
-    ],
     status: r => Records.readingTag(r),
     note: r => Records.workLine(r),
     describe: r => Records.describe('readings', r),
