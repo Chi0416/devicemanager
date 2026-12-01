@@ -447,6 +447,16 @@ const SCHEMAS = {
     once: true,
     period: recordMonth('date'),
     card: { title: r => Records.moveTitle(r), badge: 'type', grid: [] },
+    // 電腦版的表格：日期、設備、類型、原位置 → 新位置、備註（第一行）；不分組（大多一天一筆），照日期排，新的在上面
+    table: [
+      { key: 'date' },
+      { label: '設備', text: r => cellOf(r, '設備', 'moves'), main: true },
+      { label: '類型', tag: true },
+      { key: 'from', clip: true },
+      { key: 'to', clip: true },
+      { label: '備註', text: r => Records.firstLine(r.note), clip: true },
+    ],
+    tableFlat: true,
     note: r => Records.noteLine(r.note),
     describe: r => Records.describe('moves', r),
     search: ['device', 'note'],
@@ -743,6 +753,14 @@ const SCHEMAS = {
     readOnly: true,
     order: (a, b) => Records.manualOrder(a, b),
     card: { title: r => r.code || '手冊', sub: r => r.desc || '', grid: [] },
+    // 電腦版的表格：一個代碼一列，可能原因、處理方式寫第一行，點進去看全部
+    table: [
+      { key: 'code', main: true },
+      { key: 'page', num: true },
+      { key: 'desc', clip: true },
+      { label: '可能原因', text: r => Records.firstLine(r.cause), clip: true },
+      { label: '處理方式', text: r => Records.firstLine(r.fix), clip: true },
+    ],
     note: r => Records.noteLine(r.fix),
     describe: r => U.joinOnce([r.code, r.desc], ' ') || '手冊',
     search: ['code', 'desc', 'cause', 'fix'],
