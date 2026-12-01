@@ -194,6 +194,18 @@ body:has(dialog[open]) { overflow: hidden; }
   background: var(--icon-search) left 10px center / 17px no-repeat, var(--surface);
 }
 .filterbar input::placeholder { color: var(--muted); }
+/* 兩個選單的篩選列（客戶、位置：篩選＋業務員；設備、維修：篩選＋分組）：選單在左、搜尋框在右
+   手機上搜尋框排到最上面自己一排，兩個選單在下一排各一半（右邊那個的清單往左開）；寬一點的畫面三個同一排，選單的字看得完 */
+.filterbar-row.wrap { flex-wrap: wrap; }
+.filterbar-row.wrap > input { flex: 1 1 100%; order: -1; }
+.filterbar-row.wrap > .dropdown { flex: 1 1 0; max-width: none; }
+.filterbar-row.wrap > .dropdown + .dropdown .combo-list { left: auto; right: 0; }
+@media (min-width: 700px) {
+  .filterbar-row.wrap { flex-wrap: nowrap; }
+  .filterbar-row.wrap > input { flex: 1 1 0; order: 0; }
+  .filterbar-row.wrap > .dropdown { flex: none; }
+  .filterbar-row.wrap > .dropdown + .dropdown .combo-list { left: 0; right: auto; }
+}
 .filterbar input:focus,
 .filterbar .dropdown-btn:focus-visible,
 .filterbar .dropdown-btn[aria-expanded="true"] { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
@@ -771,7 +783,7 @@ dialog.sheet::backdrop { background: rgba(15, 23, 42, .4); }
 /* 高一點：看得到半列，知道下面還有（手機上沒有捲軸） */
 .dropdown .combo-list { max-height: 320px; }
 .dropdown-head { padding: 8px 10px 4px; font-size: 12px; color: var(--muted); }
-/* 篩選列的按鈕窄：清單照字的寬度；在一排最右邊的（位置頁的業務員）往左開 */
+/* 篩選列的按鈕窄：清單照字的寬度；在一排最右邊的往左開 */
 .filterbar .dropdown .combo-list { right: auto; min-width: 100%; width: max-content; max-width: calc(100vw - 32px); }
 .filterbar-row > .dropdown:last-child .combo-list { left: auto; right: 0; }
 /* 可以選好幾個的（合約的位置）：表單上列出全部，點了打開小視窗改（見 picker.js） */

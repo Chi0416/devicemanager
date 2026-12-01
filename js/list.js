@@ -19,7 +19,7 @@
 //   aside(列)：卡片標題右邊（標籤左邊）的灰字，{ text, warn } 或 null（位置詳情：放過好幾台的位置寫哪一台）；放不下時後面變「…」
 //   status(列)：這張清單的標籤，沒有時用 schema.status（位置、設備詳情的合約：只看這個位置目前的是哪一份）
 //   filterKey：篩選依哪個欄位，沒有時用 schema.filter（合約的行政狀態只有合約頁有）；filterEmpty：這一欄空白的那一項的名稱，有空白的才列
-//   filterSelect：篩選改成搜尋框旁邊的下拉選單（不佔一排按鈕），字是「全部」那一項寫的；數字寫在每一項後面
+//   filterSelect：篩選改成搜尋框旁邊的下拉選單（不佔一排按鈕），字是「全部」那一項寫的；數字寫在每一項後面（設備、維修、合約的頁；詳情裡照舊是按鈕）
 //   note(列)：卡片最下面的一行，沒有時用 schema.note（合約頁的狀態異常寫原因）
 //   period、order：這張清單的日期分組、排法，沒有時用 schema 的（合約頁照到期日）；period.noSelect：不要上方的月份選單；period.head(日期)：分組標題要怎麼寫
 function createList(tableKey, schema, { openForm, rows = null, detail = false, device = null, aside = null, status = null, filterKey = schema.filter, filterEmpty = '', filterSelect = '', period: listPeriod = schema.period, order = schema.order, note: noteOf = schema.note }) {
@@ -105,8 +105,10 @@ function createList(tableKey, schema, { openForm, rows = null, detail = false, d
   const el = document.createElement('section');
   el.className = 'panel';
   el.hidden = true;
+  // 選單在左、搜尋框在右；有兩個以上選單時（設備、維修：篩選＋分組），手機上搜尋框一排、選單在下一排（style.css 的 .filterbar-row.wrap）
+  const selects = [filterField && filterSelect, period && !period.noSelect, groups.length].filter(Boolean).length;
   const searchRow = `
-      <div class="filterbar-row">
+      <div class="filterbar-row${selects > 1 ? ' wrap' : ''}">
         ${filterField && filterSelect ? `<select class="f-filter" aria-label="${U.esc(filterField.label)}"></select>` : ''}
         ${period && !period.noSelect ? `<select class="f-period" aria-label="${period.label}"></select>` : ''}
         ${groups.length ? `<select class="f-group" aria-label="分組">

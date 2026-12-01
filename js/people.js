@@ -1,6 +1,6 @@
 // 人員頁（更多裡一格，電腦版在側欄）：每個人一張卡片，點了打開人員表單
 //   照名稱排；卡片：姓名、職稱部門、電話，勾了業務員有標籤（職稱已經寫業務員的不加，見 schema.js 的 card）
-//   上面搜尋（姓名、員工編號、職稱、部門、電話、Email），篩選：在職／業務員／已離職
+//   上面篩選選單（在職／業務員／已離職，後面寫幾個人）、搜尋（姓名、員工編號、職稱、部門、電話、Email），選單在左、搜尋框在右
 function createPeople() {
   const FILTERS = [['', '在職'], ['sales', '業務員'], ['off', '已離職']];
   const state = { keyword: '', filter: '', flashId: null };
@@ -11,13 +11,14 @@ function createPeople() {
   el.innerHTML = `
     <div class="filterbar">
       <div class="filterbar-row">
+        <select class="f-kind" aria-label="篩選"></select>
         <input class="f-keyword" type="search" placeholder="搜尋姓名、部門或電話" autocomplete="off" enterkeyhint="search">
       </div>
-      <div class="filter-chips" role="group" aria-label="篩選"></div>
     </div>
     <div class="list"></div>`;
   const keywordInput = el.querySelector('.f-keyword');
-  const chipsEl = el.querySelector('.filter-chips');
+  const kindSel = el.querySelector('.f-kind');
+  Dropdown.attach(kindSel);
   const listEl = el.querySelector('.list');
 
   const rows = () => Store.list('people').slice().sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-Hant', { numeric: true }));
@@ -43,8 +44,8 @@ function createPeople() {
     const all = rows();
     const kw = state.keyword.trim().toLowerCase();
     const matched = kw ? all.filter(r => textOf(r).includes(kw)) : all;
-    chipsEl.innerHTML = FILTERS.map(([f, label]) => `
-      <button type="button" class="chip filter${state.filter === f ? ' on' : ''}" data-filter="${f}" aria-pressed="${state.filter === f}">${label}<span>${matched.filter(r => inKind(r, f)).length}</span></button>`).join('');
+    kindSel.innerHTML = FILTERS.map(([f, label]) => `<option value="${f}">${label} (${matched.filter(r => inKind(r, f)).length})</option>`).join('');
+    kindSel.value = state.filter;
     const list = matched.filter(r => inKind(r, state.filter));
     listEl.innerHTML = list.length ? list.map(cardHTML).join('')
       : `<p class="empty">${all.length ? '沒有符合條件的人員' : '還沒有人員<br>點右上角「＋ 新增人員」開始建立'}</p>`;
@@ -52,12 +53,7 @@ function createPeople() {
   }
 
   keywordInput.addEventListener('input', () => { state.keyword = keywordInput.value; render(); });
-  chipsEl.addEventListener('click', e => {
-    const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    state.filter = btn.dataset.filter;
-    render();
-  });
+  kindSel.addEventListener('change', () => { state.filter = kindSel.value; render(); });
   listEl.addEventListener('click', e => {
     const card = e.target.closest('.card');
     if (card) Form.open('people', card.dataset.id);

@@ -85,15 +85,16 @@ Store.ready.then(() => {
     locations: createPlaces(),
     // 人員：每個人一張卡片（見 people.js），點了打開人員表單
     people: createPeople(),
-    // 點設備卡片打開詳情（見 detail.js）
-    devices: createList('devices', SCHEMAS.devices, { openForm: id => Detail.open(id), rows: () => Records.shownDevices() }),
+    // 點設備卡片打開詳情（見 detail.js）；狀態用選單篩選，在分組選單左邊
+    devices: createList('devices', SCHEMAS.devices, { openForm: id => Detail.open(id), rows: () => Records.shownDevices(), filterSelect: '全部狀態' }),
     // 合約：上面四個方塊，下面行政狀態的篩選和清單（見 contracts.js）
     contracts: createContracts(),
     // 紀錄：卡片最上面那一排寫位置、設備，和設備卡片一樣小標題在上，下面才是內容（依紀錄的種類，見 records.js 的 recordCells）
-    //   維修是修理筆記，不綁哪一台：沒有那一排
+    //   維修是修理筆記，不綁哪一台：沒有那一排；待補用選單篩選
     ...Object.fromEntries(RECORD_PAGES.filter(([k]) => k !== 'contracts').map(([k]) => [k, createList(k, SCHEMAS[k], {
       openForm: id => Form.open(k, id),
       device: Records.DEVICE_TABLES.includes(k) ? r => Records.recordCells(k, r) : null,
+      filterSelect: k === 'repairs' ? '全部維修' : '',
     })])),
   };
   Object.values(lists).forEach(l => $('panels').appendChild(l.el));

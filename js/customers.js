@@ -1,10 +1,11 @@
 // 客戶頁（底部第二格）：每個客戶一張卡片，點了打開客戶詳情（見 detail.js 的 Customer）
 //   照名稱排；卡片：代號（灰字）、名稱、幾個位置幾台機器（母公司寫旗下幾間）、合約（快到期、已到期的有幾份）、主要業務員、最新回報（機器裡最久沒回報的那台，見 records.js 的 oldestReportNote；都沒回報過寫「—」）；裡面有位置狀態不對時加橘色「狀態不對」
-//   上面搜尋（名稱、簡稱、代號、統編、母公司、聯絡人、電話、傳真），業務員選單（看主要業務員，位置上的業務員不算），篩選：全部／有機器（它的位置至少一個放著機器）／沒有機器（母公司、還沒裝、不租了的）
+//   上面搜尋（名稱、簡稱、代號、統編、母公司、聯絡人、電話、傳真），篩選選單：全部客戶／有機器（它的位置至少一個放著機器）／沒有機器（母公司、還沒裝、不租了的），業務員選單（看主要業務員，位置上的業務員不算）
+//     手機上搜尋框一排，兩個選單在下一排；寬一點的畫面三個同一排，選單在左、搜尋框在右（style.css 的 .filterbar-row.wrap）
 //   最下面：還沒選客戶的位置（倉庫、停用的不算），點了展開，點一個打開位置的表單選客戶；補完就不見；業務員不能改，不列
 //   只看得到自己客戶的業務員：沒有業務員選單（跟位置頁一樣）
 function createCustomers() {
-  const FILTERS = [['', '全部'], ['on', '有機器'], ['none', '沒有機器']];
+  const FILTERS = [['', '全部客戶'], ['on', '有機器'], ['none', '沒有機器']];
   const NO_SALES = ' '; // 業務員選單的「沒有業務員」：姓名都去掉前後空白，不會和它一樣
   const state = { keyword: '', filter: '', sales: '', flashId: null, open: false };
 
@@ -13,17 +14,18 @@ function createCustomers() {
   el.hidden = true;
   el.innerHTML = `
     <div class="filterbar">
-      <div class="filterbar-row">
-        <input class="f-keyword" type="search" placeholder="搜尋客戶、統編或電話" autocomplete="off" enterkeyhint="search">
+      <div class="filterbar-row wrap">
+        <select class="f-kind" aria-label="篩選"></select>
         <select class="f-sales" aria-label="業務員"></select>
+        <input class="f-keyword" type="search" placeholder="搜尋客戶、統編或電話" autocomplete="off" enterkeyhint="search">
       </div>
-      <div class="filter-chips" role="group" aria-label="篩選"></div>
     </div>
     <div class="list"></div>`;
   const keywordInput = el.querySelector('.f-keyword');
+  const kindSel = el.querySelector('.f-kind');
+  Dropdown.attach(kindSel);
   const salesSel = el.querySelector('.f-sales');
   const salesBox = Dropdown.attach(salesSel);
-  const chipsEl = el.querySelector('.filter-chips');
   const listEl = el.querySelector('.list');
 
   const norm = v => Refs.norm(v);
@@ -133,8 +135,8 @@ function createCustomers() {
     renderSales(all, words);
     const matched = words.filter(x => inSales(x));
     const count = f => matched.filter(x => !f || kindOf(x) === f).length;
-    chipsEl.innerHTML = FILTERS.map(([f, label]) => `
-      <button type="button" class="chip filter${state.filter === f ? ' on' : ''}" data-filter="${f}" aria-pressed="${state.filter === f}">${label}<span>${count(f)}</span></button>`).join('');
+    kindSel.innerHTML = FILTERS.map(([f, label]) => `<option value="${f}">${label} (${count(f)})</option>`).join('');
+    kindSel.value = state.filter;
     const list = matched.filter(inFilter);
     listEl.innerHTML = (list.length ? list.map(cardHTML).join('')
       : `<p class="empty">${all.length ? '沒有符合條件的客戶' : '還沒有客戶<br>點右上角「＋ 新增客戶」開始建立'}</p>`)
@@ -143,13 +145,8 @@ function createCustomers() {
   }
 
   keywordInput.addEventListener('input', () => { state.keyword = keywordInput.value; render(); });
+  kindSel.addEventListener('change', () => { state.filter = kindSel.value; render(); });
   salesSel.addEventListener('change', () => { state.sales = salesSel.value; render(); });
-  chipsEl.addEventListener('click', e => {
-    const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    state.filter = btn.dataset.filter;
-    render();
-  });
   listEl.addEventListener('click', e => {
     if (e.target.closest('[data-act="nocust"]')) {
       state.open = !state.open;
