@@ -266,9 +266,9 @@ const cellOf = (r, label, table = 'readings') => {
   const c = Records.recordCells(table, r).find(x => x.label === label);
   return c ? { text: c.value, warn: c.warn } : '';
 };
-// 抄表表格的張數：use 使用量、count 計數器；算不出來的寫「—」，比上次少橘字（和卡片一樣，見 records.js 的 readingCols）
-const countOf = (r, label, k) => {
-  const c = Records.readingCols(r).find(x => x.label === label);
+// 抄表、保養表格的張數：use 使用量、count 計數器；算不出來的寫「—」，比上次少橘字（和卡片一樣，見 records.js 的 readingCols、workCols）
+const countOf = (r, label, k, cols = Records.readingCols) => {
+  const c = cols(r).find(x => x.label === label);
   if (!c || c[k] === '—') return '';
   return k === 'use' ? { text: c.use, warn: c.tone === 'warn' } : c.count;
 };
@@ -619,6 +619,18 @@ const SCHEMAS = {
     period: recordMonth('date'),
     // 卡片：標題寫項目；下面黑白、彩色兩欄（使用量：上次換同一項到這次，計數器），跟抄表卡片一樣排；最下面備註
     card: { title: r => r.item || '保養', grid: [], cols: r => Records.workCols(r) },
+    // 電腦版的表格：和抄表一樣，多一欄項目；使用量是上次換同一項到這次
+    table: [
+      { key: 'date' },
+      { label: '位置', text: r => cellOf(r, '位置', 'maintenance'), clip: true },
+      { label: '設備', text: r => cellOf(r, '設備', 'maintenance'), main: true },
+      { key: 'item' },
+      { label: '黑白用量', text: r => countOf(r, '黑白', 'use', Records.workCols), num: true },
+      { label: '彩色用量', text: r => countOf(r, '彩色', 'use', Records.workCols), num: true },
+      { label: '黑白計數器', text: r => countOf(r, '黑白', 'count', Records.workCols), num: true },
+      { label: '彩色計數器', text: r => countOf(r, '彩色', 'count', Records.workCols), num: true },
+      { label: '備註', text: r => Records.workLine(r), clip: true },
+    ],
     note: r => Records.workLine(r),
     describe: r => Records.describe('maintenance', r),
     search: ['device', 'item', 'note'],
@@ -644,6 +656,20 @@ const SCHEMAS = {
     once: true,
     period: recordMonth('date'),
     card: { title: r => Records.firstLine(r.content) || '翻新', grid: [] },
+    // 電腦版的表格：卡片上的都有（項目寫第一行）；機器來歷（國別、來源、入庫日）各一欄
+    //   不分組：翻新大多一天一台，分組的話每一列都有小標題；照日期排，新的在上面
+    table: [
+      { key: 'date' },
+      { label: '位置', text: r => cellOf(r, '位置', 'refurbs'), clip: true },
+      { label: '設備', text: r => cellOf(r, '設備', 'refurbs'), main: true },
+      { label: '翻新項目', text: r => Records.firstLine(r.content), clip: true },
+      { key: 'engineer' },
+      { label: '噴漆', text: r => (r.painted ? '有' : '') },
+      { key: 'country' },
+      { key: 'source' },
+      { key: 'stockDate' },
+    ],
+    tableFlat: true,
     note: r => Records.refurbNote(r),
     describe: r => Records.describe('refurbs', r),
     search: ['device', 'content', 'engineer', 'serial', 'source', 'note'],
