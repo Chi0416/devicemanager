@@ -4,7 +4,8 @@
 //   要處理：合約到期、快到期，合約還沒簽回（拿走超過 14 天），合約狀態異常（行政狀態和日期對不上），保固 30 天內到期，耗材快到了（預估 14 天內），該抄表了，狀態和位置對不上，空著的位置；機器回報：待確認抄表，碳粉快沒了（20% 以下），廢粉盒快滿（已裝 90% 以上），回報停了（超過 3 天）；
 //     依資料算，處理掉就自己不見，沒有的那一列不列
 //     保固…：點一列打開那份清單（#todo-sheet），點一項打開那台設備（一格放好幾台打開那個位置，裝機、撤機還沒抄表打開抄表表單）；空著的位置：到位置頁、篩好空著的（onPlaces）；合約：到合約頁，只列那一格（onContracts）
-//   機型：依世代分組（機型清單的「世代」，空白時照型號猜），標題寫「IM C 系列」和小計，下面一條線；組裡一行一個、照機型清單的順序，細長條是台數
+//   機型：依世代分組（機型清單的「世代」，空白時照型號猜），一個世代一張卡片，手機、電腦都兩欄，從左到右照世代清單排，同一列的卡片一樣高；
+//     卡片標題寫「IM C 系列」和小計，下面一條線；組裡一行一個、照機型清單的順序，細長條是台數
 //     點一個到設備頁，篩好狀態和機型（onPick，見 app.js）
 function createOverview({ onPick, onPlaces, onContracts }) {
   const KEY = `${Store.PREFIX}overview.status`;
@@ -199,7 +200,7 @@ function createOverview({ onPick, onPlaces, onContracts }) {
       + section('機器回報', pick(REPORTED));
   }
 
-  // 機型：依世代分組（見 records.js 的 modelGroups），標題「IM C 系列」（其他就寫其他）和小計；組裡一行一個，名字、台數，下面細長條（和最多的那種比）
+  // 機型：依世代分組（見 records.js 的 modelGroups），一個世代一張卡片、兩欄排；標題「IM C 系列」（其他就寫其他）和小計；組裡一行一個，名字、台數，下面細長條（和最多的那種比）
   function modelsHTML(groups) {
     const total = groups.reduce((n, g) => n + g.count, 0);
     const max = Math.max(1, ...groups.flatMap(g => g.rows.map(r => r.count)));
@@ -212,9 +213,9 @@ function createOverview({ onPick, onPlaces, onContracts }) {
         ? `<li><button type="button" class="model-cell" data-model="${U.esc(r.model)}">${inner}</button></li>`
         : `<li><div class="model-cell empty-model">${inner}</div></li>`;
     };
-    return `${head}<div class="model-list">${groups.map(g => `
+    return `${head}<div class="model-list">${groups.map(g => `<div class="gen-card">
       <div class="gen-head"><span>${U.esc(g.gen === Records.OTHER_GEN ? g.gen : `${g.gen} 系列`)}</span><span>${g.count} 台</span></div>
-      <ul class="gen-rows">${g.rows.map(cell).join('')}</ul>`).join('')}</div>`;
+      <ul class="gen-rows">${g.rows.map(cell).join('')}</ul></div>`).join('')}</div>`;
   }
 
   function render() {

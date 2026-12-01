@@ -1009,7 +1009,7 @@ dialog.sheet::backdrop { background: rgba(15, 23, 42, .4); }
 /* 一份清單：像一頁一樣高，項目少時也不會只剩一小塊 */
 #lists-sheet .sheet-body { min-height: min(560px, 75vh); }
 
-/* ---------- 總覽（見 overview.js）：共幾台、狀態方塊、要處理、機型（一列一個，長條是台數） ---------- */
+/* ---------- 總覽（見 overview.js）：共幾台、狀態方塊、要處理、機型（一個世代一張卡片、兩欄排，組裡一列一個，長條是台數） ---------- */
 .overview-total { margin: 2px 4px 12px; font-size: 13px; color: var(--muted); }
 .overview-total b { font-size: 15px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .stat-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
@@ -1060,9 +1060,9 @@ dialog.sheet::backdrop { background: rgba(15, 23, 42, .4); }
 .todo-count { flex-shrink: 0; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .todo-count.warn { color: var(--warn); }
 #todo-sheet .sheet-body { min-height: min(420px, 60vh); }
-.model-list { padding: 0 14px 6px; border: .5px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
-.gen-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 0 6px; border-bottom: .5px solid var(--border-strong); font-size: 13px; font-weight: 600; color: var(--muted); }
-.gen-head:first-child { padding-top: 12px; }
+.model-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.gen-card { min-width: 0; padding: 0 14px 6px; border: .5px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.gen-head { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0 6px; border-bottom: .5px solid var(--border-strong); font-size: 13px; font-weight: 600; color: var(--muted); }
 .gen-head span:last-child { font-weight: 500; font-variant-numeric: tabular-nums; }
 .gen-rows { margin: 0; padding: 2px 0 0; list-style: none; }
 .model-cell {
