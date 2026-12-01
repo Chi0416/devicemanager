@@ -493,6 +493,23 @@ test('客戶的最新回報：現在放著的機器照位置排；停用的位�
   assert.equal(Records.wasteIsFull(undefined), false);
 });
 
+test('客戶卡片的最新回報：機器裡最久沒回報的那台，寫法和設備卡片一樣；沒回報過的不算，都沒回報過是 null', () => {
+  const { Records, add } = withCustomers(); // 今天 2026-10-11
+  const a = add('devices', { code: '26-0001', serial: 'A1', location: 'L0002' });
+  const b = add('devices', { code: '26-0002', serial: 'B2', location: 'L0002' });
+  const c = add('devices', { code: '26-0003', serial: 'C3', location: 'L0002' }); // 沒回報過
+  const toner = [
+    { serial: 'A1', date: '2026-10-11', time: '08:30' },
+    { serial: 'B2', date: '2026-10-06', time: '09:00' },
+  ];
+  assert.deepEqual(plain(Records.oldestReportNote([a, b, c], toner)), { text: '5 天前', tone: 'old' });
+  assert.deepEqual(plain(Records.oldestReportNote([a, c], toner)), { text: '今天 08:30', tone: 'fresh' });
+  // 同一天看時間
+  assert.deepEqual(plain(Records.oldestReportNote([a, b], [toner[0], { serial: 'B2', date: '2026-10-11', time: '07:10' }])), { text: '今天 07:10', tone: 'fresh' });
+  assert.equal(Records.oldestReportNote([c], toner), null);
+  assert.equal(Records.oldestReportNote([], toner), null);
+});
+
 test('耗材快到了只列預估的：機器有回報廢粉盒幾 % 的那台不列預估的廢粉盒；廢粉盒快滿：回報 90% 以上的一台一筆，越滿的越上面；倉庫、停用的位置、沒回報的不列', () => {
   const { Store, Records, add } = withDevices(); // 今天 2026-10-11
   add('locations', { code: 'L0004', name: '停用的位置', disabled: true });

@@ -1275,6 +1275,15 @@ const Records = (() => {
       .flatMap(p => machinesAt(p.code).sort(deviceOrder).map(device => ({ device, place: p, report: latestReport(device, list) })));
   }
 
+  // 客戶卡片的最新回報：這些機器各自最新一次的回報裡最舊的那台，寫法、顏色和設備卡片一樣（見 reportNote）
+  //   沒回報過的不算；一台都沒回報過時 null
+  function oldestReportNote(devices, list = reports()) {
+    const at = t => `${t.date} ${t.time ?? ''}`;
+    const seen = devices.map(d => ({ d, t: latestReport(d, list) })).filter(x => x.t?.date);
+    if (!seen.length) return null;
+    return reportNote(seen.reduce((a, b) => (at(b.t) < at(a.t) ? b : a)).d, list);
+  }
+
   // ---------- 待確認抄表：張數信、客戶在抄表程式按「提交計數器」的張數，行政人員確認了才寫進抄表 ----------
   //   連結 Google 時是試算表「待確認抄表」分頁讀回來的（試算表上的程式寫的，一台一筆最新的）；沒有時用匯入的 data.json 裡的
   //   和最新回報一樣先用序號找；抄表裡有這台、同一天的那一筆就算確認過（日期照帶的，張數改過也算）
@@ -1764,7 +1773,7 @@ const Records = (() => {
     logContract, contractHistory, dropContractLog,
     countsText, usage, usageNote, readingKind, readingUse, readingCols, readingTag, monthNote, countNote, usageByPlace, placeUsage, usageSummary, monthlyUsage, yearOverYear, currentContracts, contractShort,
     workNote, workCols, refurbNote, repairOrder, manualOrder, repairTodo, repairNote, faultNote, serialNote, itemKind, pagesNote, counterAt, consumablesAt, consumablesDue, etaText, itemNote,
-    shownDevices, isShown, canAdd, TONER_LOW, tonerColors, tonerIsLow, WASTE_FULL, wasteIsFull, customerReports, latestReport, reportDays, reportTone, reportWhen, reportNote, reportsDue, tonerDue, wasteDue, readingsDue, statusMismatch,
+    shownDevices, isShown, canAdd, TONER_LOW, tonerColors, tonerIsLow, WASTE_FULL, wasteIsFull, customerReports, oldestReportNote, latestReport, reportDays, reportTone, reportWhen, reportNote, reportsDue, tonerDue, wasteDue, readingsDue, statusMismatch,
     toConfirm, confirmsDue, confirmWhen, confirmValues,
     partOrder, partNote, partChoices, partNames, partsHint, saveDeviceParts, partsCheckNote, statusOf, modelCounts, guessGen, genNote, modelGroups, OTHER_GEN, orphans, lostPlaces, followCodes, fixPlaceRefs, upgrade, fileOnly, fileCodes,
   };

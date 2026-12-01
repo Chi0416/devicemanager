@@ -1,5 +1,5 @@
 // 客戶頁（底部第二格）：每個客戶一張卡片，點了打開客戶詳情（見 detail.js 的 Customer）
-//   照名稱排；卡片：代號（灰字）、名稱、幾個位置幾台機器（母公司寫旗下幾間）、合約（快到期、已到期的有幾份）、主要業務員；裡面有位置狀態不對時加橘色「狀態不對」
+//   照名稱排；卡片：代號（灰字）、名稱、幾個位置幾台機器（母公司寫旗下幾間）、合約（快到期、已到期的有幾份）、主要業務員、最新回報（機器裡最久沒回報的那台，見 records.js 的 oldestReportNote；都沒回報過寫「—」）；裡面有位置狀態不對時加橘色「狀態不對」
 //   上面搜尋（名稱、簡稱、代號、統編、母公司、聯絡人、電話、傳真），篩選：全部／有機器（它的位置至少一個放著機器）／沒有機器（母公司、還沒裝、不租了的）
 //   最下面：還沒選客戶的位置（倉庫、停用的不算），點了展開，點一個打開位置的表單選客戶；補完就不見；業務員不能改，不列
 function createCustomers() {
@@ -33,9 +33,9 @@ function createCustomers() {
     return Store.list('customers')
       .map(c => {
         const places = Records.customerPlaces(c).filter(p => !p.disabled);
-        const n = places.reduce((sum, p) => sum + Records.machinesAt(p.code).length, 0);
+        const machines = places.flatMap(p => Records.machinesAt(p.code));
         return {
-          c, places, n, kids: Records.childrenOf(c).length,
+          c, places, n: machines.length, kids: Records.childrenOf(c).length, report: Records.oldestReportNote(machines),
           contracts: [...new Set(places.map(p => contracts.get(norm(p.code))).filter(Boolean))],
           pending: places.map(p => pending.get(norm(p.code))).find(Boolean) || null,
           wrong: places.some(p => wrong.has(norm(p.code))),
@@ -63,7 +63,8 @@ function createCustomers() {
       : over || soon ? cell('合約', over ? `${over} 份已到期` : `${soon} 份快到期`, x.contracts.length > 1 ? `共 ${x.contracts.length} 份` : '', 'warn')
         : cell('合約', `${x.contracts.length} 份`, '');
     const sales = cell('主要業務員', x.c.sales ? U.esc(x.c.sales) : '—', '', x.c.sales ? '' : 'muted');
-    return `<span class="card-grid place-grid">${contract}${sales}</span>`;
+    const report = x.report ? cell('最新回報', U.esc(x.report.text), '', x.report.tone) : cell('最新回報', '—', '', 'muted');
+    return `<span class="card-grid place-grid cust-grid">${contract}${sales}${report}</span>`;
   }
 
   const codeHTML = c => (c.code ? `<span class="card-code">${U.esc(c.code)}</span>` : '');
