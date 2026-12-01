@@ -1,10 +1,12 @@
 // 客戶頁（底部第二格）：每個客戶一張卡片，點了打開客戶詳情（見 detail.js 的 Customer）
 //   照名稱排；卡片：代號（灰字）、名稱、幾個位置幾台機器（母公司寫旗下幾間）、合約（快到期、已到期的有幾份）、主要業務員、最新回報（機器裡最久沒回報的那台，見 records.js 的 oldestReportNote；都沒回報過寫「—」）；裡面有位置狀態不對時加橘色「狀態不對」
-//   上面搜尋（名稱、簡稱、代號、統編、母公司、聯絡人、電話、傳真），篩選：全部／有機器（它的位置至少一個放著機器）／沒有機器（母公司、還沒裝、不租了的）
+//   上面搜尋（名稱、簡稱、代號、統編、母公司、聯絡人、電話、傳真），業務員選單（看主要業務員，位置上的業務員不算），篩選：全部／有機器（它的位置至少一個放著機器）／沒有機器（母公司、還沒裝、不租了的）
 //   最下面：還沒選客戶的位置（倉庫、停用的不算），點了展開，點一個打開位置的表單選客戶；補完就不見；業務員不能改，不列
+//   只看得到自己客戶的業務員：沒有業務員選單（跟位置頁一樣）
 function createCustomers() {
   const FILTERS = [['', '全部'], ['on', '有機器'], ['none', '沒有機器']];
-  const state = { keyword: '', filter: '', flashId: null, open: false };
+  const NO_SALES = ' '; // 業務員選單的「沒有業務員」：姓名都去掉前後空白，不會和它一樣
+  const state = { keyword: '', filter: '', sales: '', flashId: null, open: false };
 
   const el = document.createElement('section');
   el.className = 'panel customers';
@@ -13,11 +15,14 @@ function createCustomers() {
     <div class="filterbar">
       <div class="filterbar-row">
         <input class="f-keyword" type="search" placeholder="搜尋客戶、統編或電話" autocomplete="off" enterkeyhint="search">
+        <select class="f-sales" aria-label="業務員"></select>
       </div>
       <div class="filter-chips" role="group" aria-label="篩選"></div>
     </div>
     <div class="list"></div>`;
   const keywordInput = el.querySelector('.f-keyword');
+  const salesSel = el.querySelector('.f-sales');
+  const salesBox = Dropdown.attach(salesSel);
   const chipsEl = el.querySelector('.filter-chips');
   const listEl = el.querySelector('.list');
 
@@ -46,6 +51,9 @@ function createCustomers() {
 
   const kindOf = x => (x.n ? 'on' : 'none');
   const inFilter = x => !state.filter || kindOf(x) === state.filter;
+  // 業務員選單：看主要業務員；選了「沒有業務員」列沒填的
+  const salesOf = x => String(x.c.sales ?? '').trim();
+  const inSales = (x, v = state.sales) => !v || salesOf(x) === (v === NO_SALES ? '' : v);
 
   // 名稱下面那一行：幾個位置幾台機器；母公司加旗下幾間；都沒有時寫還沒有位置
   function subText(x) {
@@ -102,21 +110,40 @@ function createCustomers() {
       </div>`;
   }
 
+  // 業務員選單：沒有業務員、勾了業務員的人（還沒有客戶的也列）、客戶上寫的其他名字；後面的數字是選了會列出幾個（照目前的搜尋、篩選）
+  //   選的人不見了（改名、取消勾選，又沒有客戶）：回到全部
+  function renderSales(all, words) {
+    salesBox.hidden = Records.salesLimited();
+    if (salesBox.hidden) {
+      state.sales = '';
+      return;
+    }
+    const names = [...new Set([...Records.salesPeople(), ...all.map(salesOf).filter(Boolean)])]
+      .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
+    if (state.sales !== NO_SALES && !names.includes(state.sales)) state.sales = '';
+    const option = (v, label) => `<option value="${U.esc(v)}">${U.esc(label)} (${words.filter(x => inFilter(x) && inSales(x, v)).length})</option>`;
+    salesSel.innerHTML = `<option value="">全部業務員</option>${option(NO_SALES, '沒有業務員')}${names.map(n => option(n, n)).join('')}`;
+    salesSel.value = state.sales;
+  }
+
   function render() {
     const all = rows();
     const kw = state.keyword.trim().toLowerCase();
-    const matched = kw ? all.filter(x => Records.customerText(x.c).toLowerCase().includes(kw)) : all;
+    const words = kw ? all.filter(x => Records.customerText(x.c).toLowerCase().includes(kw)) : all;
+    renderSales(all, words);
+    const matched = words.filter(x => inSales(x));
     const count = f => matched.filter(x => !f || kindOf(x) === f).length;
     chipsEl.innerHTML = FILTERS.map(([f, label]) => `
       <button type="button" class="chip filter${state.filter === f ? ' on' : ''}" data-filter="${f}" aria-pressed="${state.filter === f}">${label}<span>${count(f)}</span></button>`).join('');
     const list = matched.filter(inFilter);
     listEl.innerHTML = (list.length ? list.map(cardHTML).join('')
       : `<p class="empty">${all.length ? '沒有符合條件的客戶' : '還沒有客戶<br>點右上角「＋ 新增客戶」開始建立'}</p>`)
-      + (kw || state.filter ? '' : missingHTML());
+      + (kw || state.filter || state.sales ? '' : missingHTML());
     state.flashId = null;
   }
 
   keywordInput.addEventListener('input', () => { state.keyword = keywordInput.value; render(); });
+  salesSel.addEventListener('change', () => { state.sales = salesSel.value; render(); });
   chipsEl.addEventListener('click', e => {
     const btn = e.target.closest('[data-filter]');
     if (!btn) return;
@@ -143,6 +170,7 @@ function createCustomers() {
     if (rec && Store.get('customers', rec.id)) {
       const x = rows().find(r => r.c.id === rec.id);
       if (x && !inFilter(x)) state.filter = '';
+      if (x && !inSales(x)) state.sales = '';
       if (x && state.keyword && !Records.customerText(x.c).toLowerCase().includes(state.keyword.trim().toLowerCase())) {
         state.keyword = '';
         keywordInput.value = '';
@@ -153,7 +181,7 @@ function createCustomers() {
   }
 
   function reset() {
-    Object.assign(state, { keyword: '', filter: '', flashId: null, open: false });
+    Object.assign(state, { keyword: '', filter: '', sales: '', flashId: null, open: false });
     keywordInput.value = '';
     render();
   }
