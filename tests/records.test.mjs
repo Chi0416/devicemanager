@@ -1819,7 +1819,7 @@ test('耗材：安裝那天當新的、每次換之間印幾張的平均、已�
   assert.equal(k.life, 7000);
   assert.equal(k.lifeSet, false);
   assert.equal(k.count, 2);
-  assert.deepEqual(plain(k.start), { date: '2026-09-16', install: false });
+  assert.deepEqual(plain(k.start), { date: '2026-09-16', install: false, guess: '', pages: 114000 });
   assert.equal(k.used, 2000);
   assert.equal(k.approx, true);
   assert.equal(Math.round(k.pct * 100), 29);
@@ -1854,6 +1854,71 @@ test('耗材：安裝那天當新的、每次換之間印幾張的平均、已�
     '上次換 09/16\n到現在約 6,000 張');
   // 還沒換過碳粉 C：從安裝那天算（這台彩色一直是 0）
   assert.equal(Records.itemNote({ device: '24-0001', item: '碳粉 C', date: '2026-10-10' }), '安裝 06/01\n到現在約 0 張');
+});
+
+test('耗材現在的張數：抄表、保養填的、最新回報，日期新的那個（同一天用回報的）；回報比最後一筆少的不用', () => {
+  const { Store, Records, add } = withDevices(); // 今天 2026-10-11
+  add('moves', { device: '24-0001', date: '2026-06-01', type: '安裝', from: WH, to: DH });
+  Records.syncLocations();
+  add('readings', { device: '24-0001', date: '2026-06-01', month: '', bw: 100000, color: 0 });
+  add('readings', { device: '24-0001', date: '2026-10-01', month: '2026-09', bw: 116000, color: 0 });
+  const set = (date, bw) => Store.replaceAll(Store.parseImport({ ...Store.exportPayload(),
+    toner: [{ serial: '3101R800451', device: '', date, time: '08:30', bw, color: null, K: 80, Y: null, M: null, C: null, waste: null }] }));
+  const drum = () => Records.consumablesAt(DH).find(x => x.item === '感光鼓');
+  assert.equal(drum().used, 16000); // 還沒有回報：到 10/01 的抄表
+  set('2026-10-11', 120000);
+  assert.equal(drum().used, 20000);
+  assert.equal(drum().eta, '2028-03-22'); // 132 天印 20,000 張，從 10/11 算剩 80,000 張要 528 天
+  set('2026-10-01', 116500); // 同一天用回報的
+  assert.equal(drum().used, 16500);
+  set('2026-09-20', 118000); // 回報比抄表舊
+  assert.equal(drum().used, 16000);
+  set('2026-10-11', 1); // 回報比最後一筆少（讀錯了）
+  assert.equal(drum().used, 16000);
+});
+
+test('耗材的起點：安裝那天之前從沒抄過的從 0 算；中途接手（沒有安裝紀錄）又還沒換過的從第一筆張數算，一筆都沒有從 0 算，都不算進平均', () => {
+  const { Store, Records, SCHEMAS, add } = withDevices(); // 今天 2026-10-11
+  const set = list => Store.replaceAll(Store.parseImport({ ...Store.exportPayload(), toner: list }));
+  const report = (serial, bw) => ({ serial, device: '', date: '2026-10-11', time: '08:30', bw, color: null, K: 80, Y: null, M: null, C: null, waste: null });
+  const drumAt = code => Records.consumablesAt(code).find(x => x.item === '感光鼓');
+  // 新機：06/01 裝到大華，那天沒抄表、之前也沒抄過，回報 1,000 張
+  add('moves', { device: '24-0001', date: '2026-06-01', type: '安裝', from: WH, to: DH });
+  Records.syncLocations();
+  set([report('3101R800451', 1000)]);
+  assert.deepEqual(plain(drumAt(DH).start), { date: '2026-06-01', install: true, guess: '', pages: 0 });
+  assert.equal(drumAt(DH).used, 1000);
+  assert.equal(drumAt(DH).approx, true);
+  assert.notEqual(drumAt(DH).eta, null);
+  // 第一次換：從 0 算的那段不算進平均，保養卡片寫「—」（不知道裝的時候已經印了多少）
+  const k = add('maintenance', { device: '24-0001', date: '2026-10-05', item: '碳粉 K', bw: 900 });
+  assert.equal(Records.consumablesAt(DH).find(x => x.item === '碳粉 K').avg, null);
+  assert.deepEqual(plain(SCHEMAS.maintenance.card.cols(k)).map(c => c.use), ['—']);
+
+  // 中途接手：25-0002 直接放在安心診所，沒有異動
+  add('devices', { code: '25-0002', name: '#1003', serial: 'B2', status: '出租中', location: AX });
+  // 什麼都沒有：從 0 算，沒有現在的張數，算不出用了多少
+  assert.deepEqual(plain(drumAt(AX).start), { date: '', install: false, guess: 'zero', pages: 0 });
+  assert.equal(drumAt(AX).used, null);
+  // 有回報 250,000：從 0 算，已經超過，沒有預估日期，列在要處理（感光鼓、加熱組預設壽命都是 10 萬）
+  set([report('3101R800451', 1000), report('B2', 250000)]);
+  assert.equal(drumAt(AX).used, 250000);
+  assert.equal(drumAt(AX).over, true);
+  assert.equal(drumAt(AX).eta, null);
+  assert.deepEqual(plain(Records.consumablesDue().map(x => [x.place.code, x.item, x.over])), [[AX, '感光鼓', true], [AX, '加熱組', true]]);
+  // 08/01 抄過一次：從那天的張數算
+  add('readings', { device: '25-0002', date: '2026-08-01', month: '2026-07', bw: 240000 });
+  assert.deepEqual(plain(drumAt(AX).start), { date: '2026-08-01', install: false, guess: 'first', pages: 240000 });
+  assert.equal(drumAt(AX).used, 10000);
+  assert.equal(drumAt(AX).approx, true);
+  assert.notEqual(drumAt(AX).eta, null);
+  // 09/01 換過：從那次算；第一筆到換的那段不算進平均；保養卡片照舊沒有起點
+  const drum = add('maintenance', { device: '25-0002', date: '2026-09-01', item: '感光鼓', bw: 245000 });
+  assert.deepEqual(plain(drumAt(AX).start), { date: '2026-09-01', install: false, guess: '', pages: 245000 });
+  assert.equal(drumAt(AX).used, 5000);
+  assert.equal(drumAt(AX).avg, null);
+  assert.equal(drumAt(AX).approx, false);
+  assert.deepEqual(plain(SCHEMAS.maintenance.card.cols(drum)).map(c => c.use), ['—']);
 });
 
 test('要處理：合約到期、快到期（重新簽約、提前結束、位置停用了就不算），保固 30 天內到期（報廢的不算），空著的位置', () => {

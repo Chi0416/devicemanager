@@ -1044,7 +1044,10 @@ const Records = (() => {
   //   算哪種張數：保養項目設定的；空白時照名稱，碳粉 C、M、Y 只算彩色，其他算黑白加彩色
   //   一段：這次換到下次換之間印了幾張；安裝那天的耗材當新的（安裝當天會抄表），安裝到第一次換也算一段
   //   換的那天的張數：保養填的；沒填時照那天的抄表，沒有就用前後兩次推算（約）
-  //   預估：從上次換（或安裝）到最近一次抄表，平均一天印幾張，算還能印幾天
+  //   安裝那天之前從沒抄過的當新機，從 0 算（約），只算現在用了多少，安裝到第一次換不算進平均
+  //   中途接手（沒有安裝紀錄）又還沒換過的：從 App 裡這台第一筆張數算，一筆都沒有從 0 算（約，不算進平均）
+  //   現在的張數：抄表、保養填的、最新回報（機器每天回報的），哪個日期最新用哪個
+  //   預估：從上次換（或安裝）到現在的張數那天，平均一天印幾張，算還能印幾天
   const TONER_COLOR = /碳粉\s*[CMY]$/i;
   const SOON_DAYS = 14; // 預估這麼多天內到，算「耗材快到了」
   const itemOption = name => Store.list('options').find(o => o.list === '保養項目' && key(o.name) === key(name)) || null;
@@ -1077,6 +1080,15 @@ const Records = (() => {
     }
     return before ? { bw: before.bw, color: before.color, approx: true } : null;
   }
+  // 安裝那天的張數：照 counterAt；那天之前從沒抄過的當新機，從 0 算（約，zero：只算現在用了多少，不算進平均）
+  const installCounter = (points, date) => counterAt(points, date) || { bw: 0, color: 0, approx: true, zero: true };
+  // 現在的張數：抄表、保養填的（points 最後一筆）和最新回報，日期新的那個；同一天用回報的
+  //   回報的張數比最後一筆少（讀錯了）時不用回報的
+  function counterNow(points, rep) {
+    const last = points.at(-1) || null;
+    const r = rep?.date && (isNum(rep.bw) || isNum(rep.color)) ? { date: rep.date, bw: rep.bw, color: rep.color } : null;
+    return r && (!last || (String(r.date) >= String(last.date) && meterTotal(r) >= meterTotal(last))) ? r : last;
+  }
 
   // 每台機器的張數、保養、異動（總覽每個位置都要算）
   const consumeContext = () => cached('consume', () => ({
@@ -1089,15 +1101,16 @@ const Records = (() => {
 
   // 這個位置現在那台機器的耗材：[{ item, kind, life, lifeSet, avg, count, start, used, pct, eta, over, soon, approx }]
   //   只列換過的、或有設定壽命的；倉庫、空著的位置、一格放好幾台的不算
-  //   start：上次換（或安裝）{ date, install }；used：到最近一次抄表印了幾張；eta：預估哪天到（ISO），算不出來是 null
-  function consumablesAt(placeCode, c = consumeContext()) {
+  //   start：上次換（或安裝）{ date, install, guess, pages }，guess 是中途接手的起點：'first'（第一筆張數）、'zero'（從 0 算，date 空白）
+  //   used：到現在的張數（見 counterNow）印了幾張；eta：預估哪天到（ISO），算不出來是 null
+  function consumablesAt(placeCode, c = consumeContext(), list = reports()) {
     const pk = key(placeCode);
     const here = c.devicesAt.get(pk) || [];
     if (here.length !== 1 || place(placeCode)?.stock) return [];
     const d = here[0];
     const dk = key(d.code);
     const points = c.points.get(dk) || [];
-    const latest = points.at(-1) || null;
+    const latest = counterNow(points, latestReport(d, list));
     // 裝進這個位置那天（最後一次搬進來）；之前在別的地方換的不算
     const inAt = (c.moves.get(dk) || []).filter(m => key(m.to) === pk).at(-1) || null;
     const since = inAt ? String(inAt.date) : '';
@@ -1112,16 +1125,22 @@ const Records = (() => {
       // 每一次換（安裝那天當新的）的張數
       const marks = [...(inAt ? [{ date: inAt.date, install: true }] : []), ...reps.map(r => ({ date: r.date, install: false, rec: r }))]
         .map(m => {
-          const own = m.rec && COUNTS.some(([k]) => isNum(m.rec[k])) ? { bw: m.rec.bw, color: m.rec.color, approx: false } : counterAt(points, m.date);
-          return { ...m, pages: pagesBy(kind, own), approx: !!own?.approx };
+          const own = m.rec && COUNTS.some(([k]) => isNum(m.rec[k])) ? { bw: m.rec.bw, color: m.rec.color, approx: false }
+            : m.install ? installCounter(points, m.date) : counterAt(points, m.date);
+          return { ...m, pages: pagesBy(kind, own), approx: !!own?.approx, zero: !!own?.zero };
         });
-      const gaps = marks.slice(1).map((m, i) => (m.pages !== null && marks[i].pages !== null ? m.pages - marks[i].pages : null)).filter(g => g > 0);
+      // 從 0 算的安裝那天到第一次換不算一段（不知道裝的時候已經印了多少）
+      const gaps = marks.slice(1).map((m, i) => (m.pages !== null && marks[i].pages !== null && !marks[i].zero ? m.pages - marks[i].pages : null)).filter(g => g > 0);
       const avg = gaps.length ? Math.round(gaps.reduce((n, g) => n + g, 0) / gaps.length) : null;
       const life = lifeSet ? opt.life : avg;
-      const start = marks.at(-1) || null;
-      const now = latest && start && String(latest.date) >= String(start.date) ? pagesBy(kind, latest) : null;
-      const used = start && start.pages !== null && now !== null ? Math.max(0, now - start.pages) : null;
-      const days = start && latest ? (Date.parse(latest.date) - Date.parse(start.date)) / 86400000 : 0;
+      // 中途接手、還沒換過：從 App 裡這台第一筆有這種張數的算，一筆都沒有從 0 算（不算進平均）
+      const first = marks.length ? null : points.find(p => pagesBy(kind, p) !== null) || null;
+      const start = marks.at(-1) || (first
+        ? { date: first.date, install: false, guess: 'first', pages: pagesBy(kind, first), approx: true }
+        : { date: '', install: false, guess: 'zero', pages: 0, approx: true });
+      const now = latest && String(latest.date) >= String(start.date) ? pagesBy(kind, latest) : null;
+      const used = start.pages !== null && now !== null ? Math.max(0, now - start.pages) : null;
+      const days = start.date && latest ? (Date.parse(latest.date) - Date.parse(start.date)) / 86400000 : 0;
       let eta = null;
       if (life && used !== null && used < life && days >= 7 && used > 0) {
         const left = (life - used) / (used / days);
@@ -1130,9 +1149,9 @@ const Records = (() => {
       const over = !!(life && used !== null && used >= life);
       return {
         item, kind, life, lifeSet, avg, count: reps.length,
-        start: start && { date: start.date, install: start.install }, used,
+        start: { date: start.date, install: start.install, guess: start.guess || '', pages: start.pages }, used,
         pct: life && used !== null ? used / life : null, eta, over,
-        soon: over || (eta !== null && daysTo(eta) <= SOON_DAYS), approx: !!start?.approx,
+        soon: over || (eta !== null && daysTo(eta) <= SOON_DAYS), approx: !!start.approx,
         device: d,
       };
     }).filter(Boolean);
@@ -1147,7 +1166,7 @@ const Records = (() => {
       .flatMap(p => {
         const reported = machinesAt(p.code).filter(d => typeof latestReport(d, list)?.waste === 'number');
         const guessed = x => !(key(x.item) === key(WASTE_ITEM) && reported.some(d => d.id === x.device.id));
-        return consumablesAt(p.code, c).filter(x => x.soon && guessed(x)).map(x => ({ ...x, place: p, id: `${p.id}:${x.item}` }));
+        return consumablesAt(p.code, c, list).filter(x => x.soon && guessed(x)).map(x => ({ ...x, place: p, id: `${p.id}:${x.item}` }));
       })
       .sort((a, b) => (b.over - a.over) || cmp(String(a.eta ?? ''), String(b.eta ?? '')));
   }
@@ -1167,6 +1186,7 @@ const Records = (() => {
 
   // 這次換的使用量從哪裡算起（跟耗材一樣，見 consumablesAt）：裝到這個位置之後上一次換同一項；還沒換過的從裝進來那天算（安裝那天當新的）
   //   在別的地方換的不算；在倉庫、裝進來當天換的沒有起點；沒有異動的（補登的機器）只看上一次換
+  //   耗材從 0 算的起點（安裝那天之前沒抄過、中途接手）這裡不用：不知道裝的時候已經印了多少，寫「—」
   //   回傳 { date, install, at: 那時候的張數 { bw, color, approx } }；沒有起點時 null
   function workStart(r, c) {
     const date = String(r.date ?? '');

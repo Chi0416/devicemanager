@@ -259,7 +259,7 @@ const Detail = (() => {
       { message: `已帶入最新回報（${Records.reportWhen(t)}），結算月份自己選`, fixed: ['device'] });
   }
 
-  // 耗材：這台的碳粉、感光鼓…，從裝進現在這個位置那天算（見 records.js 的 consumablesAt）；在倉庫、一格放好幾台的不算
+  // 耗材：這台的碳粉、感光鼓…，從裝進現在這個位置那天算（見 records.js 的 consumablesAt），算到最新回報或最近一次抄表；在倉庫、一格放好幾台的不算
   //   一項一列：壽命（設定的，或在這裡換過的平均）、已用幾 %（細長條，快到了橘色、超過紅色）、上次換哪天、預估什麼時候到
   //   還算不出平均的：寫換過幾次、上次換到現在印了幾張
   function consumablesHTML(d) {
@@ -270,13 +270,17 @@ const Detail = (() => {
       const life = x.lifeSet ? `壽命 ${n(x.life)} 張（設定）` : x.avg ? `平均每支 ${n(x.avg)} 張` : '';
       const times = x.count ? `換過 ${x.count} 次` : '';
       const head = [life, times].filter(Boolean).join('・');
-      const start = x.start ? `${x.start.install ? '安裝' : '上次換'} ${U.fmtDate(x.start.date)}` : '';
+      // 中途接手、還沒換過的：寫從哪裡算起
+      const start = x.start.guess === 'zero' ? '沒有起點，從 0 算'
+        : x.start.guess === 'first' ? `沒有起點，從 ${U.fmtDate(x.start.date)} 的張數算`
+          : `${x.start.install ? '安裝' : '上次換'} ${U.fmtDate(x.start.date)}`;
       const tone = x.over ? 'danger' : x.soon ? 'warn' : '';
-      // 起點那天沒有張數（安裝當天沒抄表、換的那天前後都沒有抄表）：算不出用了多少，不畫長條
+      // 起點那天沒有張數（換的那天前後都沒有抄表），或之後還沒有抄表、回報：算不出用了多少，不畫長條
       if (x.used === null) {
+        const why = x.start.pages === null ? `${x.start.install ? '安裝那天' : '換的那天'}沒有張數` : '之後還沒有抄表或回報';
         return `<li class="cons-row"><span class="cons-top"><b>${U.esc(x.item)}</b><span>${U.esc(head)}</span></span>
           <span class="cons-sub"><span>${U.esc(start)}</span></span>
-          <small>${x.start?.install ? '安裝那天' : '換的那天'}沒有張數，算不出用了多少</small></li>`;
+          <small>${why}，算不出用了多少</small></li>`;
       }
       if (!x.life) {
         return `<li class="cons-row"><span class="cons-top"><b>${U.esc(x.item)}</b><span>${U.esc(head)}</span></span>
