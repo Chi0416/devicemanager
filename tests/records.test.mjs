@@ -1083,7 +1083,7 @@ test('抄表的結算月份：自己選、不預設，空白是安裝當天的�
   assert.equal(f.note({ device: '25-0001', month: '2026-09', id: null }), '');  // 別台
   assert.equal(f.note({ device: '24-0001', month: '', id: null }), '空白＝不算帳'); // 還沒填日期
   assert.equal(f.note({ device: '24-0001', date: '2026-11-15', month: '', id: null }), '空白＝順便抄，不算帳');
-  assert.equal(f.note({ device: '25-0001', date: '2026-11-15', month: '', id: null }), '空白＝裝機抄表，不算帳');
+  assert.equal(f.note({ device: '25-0001', date: '2026-11-15', month: '', id: null }), '空白＝第一次抄表，不算帳'); // 沒有安裝、移機紀錄
   assert.deepEqual(plain(SCHEMAS.readings.period),
     { key: 'month', unit: 'month', label: '結算月份', then: 'date', fallback: 'date', emptyHead: '結算月份空白' });
   assert.equal(SCHEMAS.readings.card.title(r2), '2026/10/28 抄');
@@ -1127,6 +1127,18 @@ test('結算月份空白：機器放到這個位置後第一次抄的是起點�
   // 9 月：#1001 9/1～9/15 的 1,000（不是從順便抄的 2,500 算起）＋ #1002 的 800；放在倉庫那段不算
   assert.deepEqual(plain(Records.placeUsage(DH)).map(p => [p.month, p.months, p.bw]),
     [['2026-08', 1, 1000], ['2026-09', 1, 1800], ['2026-10', 1, 700], ['2026-11', 1, 500]]);
+});
+
+test('中途接手的舊客戶（沒有安裝、移機紀錄）：第一筆空白的寫「第一次抄表」，還是起點，下一次從它算', () => {
+  const { Records, add } = withDevices();
+  const read = (date, month, bw) => add('readings', { device: '25-0001', date, month, bw });
+  const first = read('2026-11-15', '', 5000);
+  const again = read('2026-11-20', '', 5200);
+  const bill = read('2026-12-01', '2026-11', 5800);
+  assert.equal(Records.readingKind(first), '第一次抄表');
+  assert.deepEqual(plain(Records.readingTag(first)), { label: '第一次抄表', cls: 'gray' });
+  assert.equal(Records.readingKind(again), '順便抄');
+  assert.deepEqual(plain(Records.readingCols(bill)), [{ label: '黑白', use: '800', tone: '', count: '5,800' }]);
 });
 
 test('結算月份選錯：日期比較晚的月份反而早、同一個位置兩筆一樣的月份，卡片右上角橘色標籤、表單提醒；改好就沒了；同一個月搬到別的客戶的不算', () => {

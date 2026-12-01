@@ -803,17 +803,26 @@ const Records = (() => {
   }
 
   // 結算月份空白的抄表（都不算帳）：起點或順便抄
-  //   起點（標籤寫「裝機抄表」）：機器放到這個位置之後的第一筆抄表（安裝、移機、換機進來那天抄的；沒有異動的是這台的第一筆），下一次抄表從它算起
+  //   起點：機器放到這個位置之後的第一筆抄表（安裝、移機、換機進來那天抄的；沒有異動的是這台的第一筆），下一次抄表從它算起
+  //     標籤：有搬進來的異動寫「裝機抄表」；沒有的（中途接手的舊客戶）寫「第一次抄表」
   //   順便抄：其他空白的（路過順便抄、自動抄表的測試）；跟保養填的張數一樣只是記下來，一期不會被切成兩段
-  function isStart(rec) {
+  // 這天機器搬進那時候的位置的日期（安裝、移機、換機進來）；沒有搬進來的異動時是 ''
+  function arriveDate(rec) {
     const date = String(rec.date ?? '');
     const here = key(locationAt(rec.device, date));
-    const arrive = of('moves', rec.device).filter(m => key(m.to) === here && String(m.date ?? '') <= date)
+    return of('moves', rec.device).filter(m => key(m.to) === here && String(m.date ?? '') <= date)
       .reduce((d, m) => (String(m.date) > d ? String(m.date) : d), '');
+  }
+  function isStart(rec, arrive = arriveDate(rec)) {
+    const date = String(rec.date ?? '');
     const before = rec.id ? r => byMeter(r, rec) < 0 : r => cmp(String(r.date ?? ''), date) <= 0;
     return !of('readings', rec.device).some(r => r.id !== rec.id && String(r.date ?? '') >= arrive && before(r));
   }
-  const readingKind = rec => (rec.month || !key(rec.device) ? '' : isStart(rec) ? '裝機抄表' : '順便抄');
+  function readingKind(rec) {
+    if (rec.month || !key(rec.device)) return '';
+    const arrive = arriveDate(rec);
+    return !isStart(rec, arrive) ? '順便抄' : arrive ? '裝機抄表' : '第一次抄表';
+  }
 
   // 結算月份選錯（日期、張數都對，「比上次少」抓不到，用量會算到別的月份）：Map(抄表的 id → '月份重複' 或 '月份順序不對')
   //   月份重複：這台在同一個位置有兩筆一樣的結算月份（撤機那天在原客戶結帳、同一個月裝到新客戶結帳的不算）
@@ -851,7 +860,7 @@ const Records = (() => {
     : diff < 0 ? { use: '比上次少', tone: 'warn' } : { use: `${approx ? '約 ' : ''}${fmt(diff)}`, tone: '' });
 
   // 抄表卡片的黑白、彩色兩欄（使用量粗體、計數器灰字，見 list.js）[{ label, use, tone, count }]
-  //   使用量跟算帳一樣（見 usage）；裝機抄表、順便抄、沒有上次寫「—」（右上角標籤寫是哪一種，見 readingTag）
+  //   使用量跟算帳一樣（見 usage）；裝機抄表、第一次抄表、順便抄、沒有上次寫「—」（右上角標籤寫是哪一種，見 readingTag）
   //   比之前有記張數的任何一筆少時橘字（保養填的也算）
   function readingCols(rec) {
     const kind = readingKind(rec);
@@ -861,7 +870,7 @@ const Records = (() => {
       count: fmt(rec[x.k]),
     }));
   }
-  // 抄表卡片右上角的標籤：結算月份選錯（橘色，見 monthFlags）；裝機抄表、順便抄、沒有上次（填了結算月份，但這台之前沒有抄表可以比；都算不出使用量）
+  // 抄表卡片右上角的標籤：結算月份選錯（橘色，見 monthFlags）；裝機抄表、第一次抄表、順便抄、沒有上次（填了結算月份，但這台之前沒有抄表可以比；都算不出使用量）
   function readingTag(rec) {
     const flag = monthFlags().get(rec.id);
     if (flag) return { label: flag, cls: 'orange' };
