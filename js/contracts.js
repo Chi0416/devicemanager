@@ -4,6 +4,7 @@
 //     狀態異常：行政狀態和日期對不上的（見 records.js 的 contractIssue），標籤寫「狀態不對」，下面一行寫原因；修好就不見
 //     點一格只列那些（搜尋、行政狀態清掉），再點一次回到全部；0 的不能點；正在看的一格處理完了回到全部
 //     有機器沒合約列的是位置：一個位置一張卡片，點了打開位置詳情，在那裡新增合約
+//       電腦版（960px 以上）和合約一樣排成表格：位置、機器、合約狀況（頁面才不會縮回窄的）
 //   行政狀態：行政手動切換，報表照它分；舊合約沒選的寫「未填」
 function createContracts() {
   const late = r => String(r.endDate) < U.today();
@@ -60,6 +61,24 @@ function createContracts() {
       </button>`;
   }
 
+  // 電腦版的表格：一個位置一列（樣子和 list.js 的表格一樣，見 style.css 的 .tbl）
+  const wide = matchMedia('(min-width: 960px)');
+  wide.addEventListener('change', () => { if (state.tile === 'none') render(); });
+  const td = (v, cls = '') => `<td class="${[cls, !v && 'none'].filter(Boolean).join(' ')}"${cls.includes('clip') && v ? ` title="${U.esc(v)}"` : ''}>${U.esc(v) || '—'}</td>`;
+  function placeRowHTML(p) {
+    const ms = Records.machinesAt(p.code);
+    const c = DetailRows.contract(null, Records.contractsAt(p.code));
+    return `
+      <tr data-id="${U.esc(p.id)}" tabindex="0">
+        ${td(p.name || p.code, 'main')}${td(ms.length > 1 ? `${ms.length} 台` : Records.label(ms[0]))}${td([c.main, c.sub].filter(Boolean).join('・'), `clip${c.warn ? ' warn' : ''}`)}
+      </tr>`;
+  }
+  const placesTableHTML = places => `
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>位置</th><th>機器</th><th class="clip">合約狀況</th></tr></thead>
+      <tbody>${places.map(placeRowHTML).join('')}</tbody>
+    </table></div>`;
+
   // 方塊和下面那一格的內容；有機器沒合約列位置，其他交給清單
   function render(renderList = () => list.refresh()) {
     if (state.tile && !tileOf(state.tile).list().length) state.tile = '';
@@ -76,7 +95,8 @@ function createContracts() {
     list.el.hidden = places;
     placesEl.hidden = !places;
     shown = new Set(state.tile ? tileOf(state.tile).list().map(r => r.id) : []);
-    if (places) placesEl.innerHTML = Records.placesNoContract().map(placeCardHTML).join('');
+    placesEl.classList.toggle('as-table', places && wide.matches);
+    if (places) placesEl.innerHTML = wide.matches ? placesTableHTML(Records.placesNoContract()) : Records.placesNoContract().map(placeCardHTML).join('');
     else renderList();
   }
 
@@ -86,9 +106,14 @@ function createContracts() {
     state.tile = state.tile === btn.dataset.tile ? '' : btn.dataset.tile;
     render(() => list.show());
   });
+  // 點位置的卡片或表格的一列：打開位置詳情；表格的一列用 Tab 選到時，按 Enter 也可以
   placesEl.addEventListener('click', e => {
-    const card = e.target.closest('[data-place]');
-    if (card) Place.open(card.dataset.place);
+    const card = e.target.closest('[data-place], .tbl tr[data-id]');
+    if (card) Place.open(card.dataset.place || card.dataset.id);
+  });
+  placesEl.addEventListener('keydown', e => {
+    const tr = e.key === 'Enter' && e.target.closest('.tbl tr[data-id]');
+    if (tr) Place.open(tr.dataset.id);
   });
 
   // 新增或修改了合約：那一張閃一下
