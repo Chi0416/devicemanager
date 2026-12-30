@@ -1329,7 +1329,7 @@ test('兩台裝置各新增一台、拿到同一個編號：換號的那台在�
 // 模擬總部的程式：用 meter.gs 的 salesPerson_、salesRows_ 從總部的試算表挑列；fake.salesEmail 是業務員登入的帳號
 const meter = vm.createContext({});
 vm.runInContext(readFileSync(new URL('apps-script/meter.gs', ROOT), 'utf8'), meter, { filename: 'meter.gs' });
-const { salesPerson_, salesRows_, salesPlan_, sheetPathOk_ } = vm.runInContext('({ salesPerson_, salesRows_, salesPlan_, sheetPathOk_ })', meter);
+const { salesPerson_, salesRows_, salesPlan_, guardEdit_, logRanges_, editLog_, logRows_ } = vm.runInContext('({ salesPerson_, salesRows_, salesPlan_, guardEdit_, logRanges_, editLog_, logRows_ })', meter);
 const HQ = 'https://script.google.com/macros/s/hq/exec';
 //   送出（salesAdd）：一樣用 meter.gs 的 salesPlan_；新增的照試算表的標題列加在最下面、輸入的人寫名字，回報的只改業務員回報那一格
 //   改全部的代讀寫（sheetFor）：對過人員、path，照樣打總部那份試算表的 API（模擬的 Google），回 { json }
@@ -1339,18 +1339,27 @@ function salesServer(fake, id) {
     const today = Sheet0.toSerial(new Date().toISOString().slice(0, 10));
     return { values, person: salesPerson_(values['人員'], fake.salesEmail, today) };
   };
-  const denied = () => ({ error: `${fake.salesEmail} 不是業務員，請找管理員`, denied: true });
+  const denied = () => ({ error: `${fake.salesEmail} 沒有登入權限，請找總部`, denied: true });
   fake.sales = () => {
     const { values, person } = who();
     if (!person) return denied();
     return { ...person, email: fake.salesEmail, admin: 'hq@example.com', values: person.edit ? {} : salesRows_(values, person) };
   };
+  fake.log = []; // 程式寫進修改紀錄的
   fake.sheetFor = async body => {
-    const { person } = who();
+    const { values, person } = who();
     if (!person) return denied();
-    if (!person.edit) return { error: '沒有勾「改全部」', noEdit: true };
-    if (!sheetPathOk_(body.path)) return { error: '總部的程式不接受這個動作' };
-    const res = await fake.fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}${body.path}`, { method: body.method, body: body.body ? JSON.stringify(body.body) : undefined });
+    if (!person.edit) return { error: '沒有勾「管理員」', noEdit: true };
+    const ok = guardEdit_(body.method, body.path, body.body, values['人員'], fake.sheet(id, '人員').sheetId);
+    if (ok.error) return { error: ok.error };
+    if (ok.skip) return { json: { replies: [] } };
+    const need = body.method === 'POST' ? logRanges_(ok.path, ok.body) : [];
+    const got = need.map(r => {
+      const [, tab, from, to] = r.match(/^'(.+)'!(\d+):(\d+)$/);
+      return { values: fake.values(id, tab).slice(from - 1, to) };
+    });
+    fake.log.push(...logRows_('t', person.name, editLog_(ok.path, ok.body, need, got)));
+    const res = await fake.fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}${ok.path}`, { method: body.method, body: ok.body ? JSON.stringify(ok.body) : undefined });
     const json = JSON.parse(await res.text());
     return res.ok ? { json } : { error: `Google 回應錯誤（${res.status}）`, status: res.status };
   };
@@ -1430,7 +1439,7 @@ test('業務員：人員沒勾業務員（或離職）時拿不到資料，這�
   await s.Sync.syncNow();
   const st = s.Sync.state();
   assert.equal(st.denied, true);
-  assert.equal(st.error, 'x@gmail.com 不是業務員，請找管理員');
+  assert.equal(st.error, 'x@gmail.com 沒有登入權限，請找總部');
   assert.equal(s.Store.list('locations').length, 0);
   assert.equal(s.Store.list('devices').length, 0);
   await s.Sync.leave();
@@ -1444,7 +1453,7 @@ test('業務員：總部的程式還是舊版（不認得拿資料，回「密�
   fake.sales = () => ({ error: '密語不對' });
   const s = device(fake, { token: false });
   await s.Sync.join(HQ);
-  assert.equal(s.Sync.state().error, '總部試算表上的程式是舊版，請找管理員更新');
+  assert.equal(s.Sync.state().error, '總部試算表上的程式是舊版，請找總部更新');
   fake.sales = () => ({ error: '登入已過期，請重新登入', login: true });
   await s.Sync.syncNow();
   assert.equal(s.Sync.state().needLogin, true);
@@ -1540,7 +1549,7 @@ test('改全部：用自己的 Gmail 打開邀請連結，看得到、改得到�
   s.Store.add('moves', { ...s.Refs.blankRecord('moves'), device: '26-0002', date: '2026-10-31', type: '移機', from: 'L0002', to: room.code });
   const r200 = s.Store.list('readings').find(r => r.bw === 200);
   s.Store.remove('readings', r200.id);
-  s.Store.update('people', s.Store.list('people').find(p => p.name === '小華').id, { sales: true });
+  s.Store.update('people', s.Store.list('people').find(p => p.name === '小華').id, { phone: '0912' });
   await s.Sync.syncNow();
   assert.equal(s.Sync.state().error, '');
   assert.equal(s.Sync.state().pending, 0);
@@ -1552,7 +1561,7 @@ test('改全部：用自己的 Gmail 打開邀請連結，看得到、改得到�
   assert.equal(d.Store.list('moves').filter(m => m.type === '移機').length, 1);
   assert.equal(d.Store.list('devices').find(x => x.code === '26-0002').location, room.code);
   assert.ok(!d.Store.get('readings', r200.id));
-  assert.equal(d.Store.list('people').find(p => p.name === '小華').sales, true);
+  assert.equal(d.Store.list('people').find(p => p.name === '小華').phone, '0912');
   // 改全部的沒有登出，用「離開」
   await s.Sync.logout();
   assert.equal(s.loggedOut.count, 0);
@@ -1587,8 +1596,8 @@ test('改全部被取消：下次同步換回業務員，只剩他負責的；�
   await s.Sync.syncNow();
   assert.equal(s.Sync.state().edit, true);
   assert.equal(s.Store.list('locations').length, 3);
-  // 取消業務員：拿不到、清掉
-  d.Store.update('people', amin.id, { sales: false });
+  // 業務員、管理員都取消：拿不到、清掉
+  d.Store.update('people', amin.id, { sales: false, edit: false });
   await d.Sync.syncNow();
   await s.Sync.syncNow();
   assert.equal(s.Sync.state().denied, true);
@@ -1906,4 +1915,89 @@ test('回收桶：刪合約連同修改紀錄放進去，還原時一起回來�
   const r = d.Store.add('readings', { ...d.Refs.blankRecord('readings'), device: 'NB-001', date: '2026-10-01', bw: 1 });
   d.Trash.remove('readings', r);
   assert.equal(d.Store.list('readings').length, 0);
+});
+
+// 總部和一個管理員（阿芳，沒有勾業務員）
+async function withAdmin() {
+  const { fake, d, id } = await hq();
+  d.Store.add('people', { ...d.Refs.blankRecord('people'), name: '阿芳', email: 'f@gmail.com', edit: true });
+  await d.Sync.syncNow();
+  fake.salesEmail = 'f@gmail.com';
+  const s = device(fake, { token: false });
+  await s.Sync.join(HQ);
+  assert.equal(s.Sync.state().error, '');
+  assert.equal(s.Sync.isEditor(), true);
+  const person = (x, name) => x.Store.list('people').find(p => p.name === name);
+  return { fake, d, id, s, person };
+}
+
+test('管理員：不用勾業務員就能登入、改全部；登入權限、可以登入的人的 Email 和離職日改不到，也刪不掉，其他修改照樣送出，下次同步就換回來', async () => {
+  const { fake, d, id, s, person } = await withAdmin();
+  assert.deepEqual(plain(s.Records.salesPeople()), ['阿明']); // 管理員不在業務員的選單裡
+  s.Store.update('people', person(s, '小華').id, { edit: true, phone: '0912' });
+  s.Store.update('people', person(s, '阿明').id, { email: 'evil@gmail.com', leaveDate: '2026-01-01', dept: '業務部' });
+  s.Store.add('people', { ...s.Refs.blankRecord('people'), name: '新人', email: 'n@gmail.com', sales: true, edit: true });
+  await s.Sync.syncNow();
+  assert.equal(s.Sync.state().error, '');
+  assert.equal(s.Sync.state().pending, 0);
+  s.Store.remove('people', person(s, '阿明').id);
+  await s.Sync.syncNow();
+  assert.equal(s.Sync.state().error, '');
+  await d.Sync.syncNow();
+  assert.equal(person(d, '小華').edit, false);
+  assert.equal(person(d, '小華').phone, '0912');
+  assert.equal(person(d, '阿明').email, 'a@gmail.com');
+  assert.ok(!person(d, '阿明').leaveDate);
+  assert.equal(person(d, '阿明').dept, '業務部');
+  assert.equal(person(d, '新人').email, 'n@gmail.com');
+  assert.equal(!!person(d, '新人').sales || !!person(d, '新人').edit, false);
+  await s.Sync.syncNow();
+  assert.equal(person(s, '阿明').email, 'a@gmail.com'); // 刪不掉，回來了
+  assert.equal(person(s, '小華').edit, false);
+  assert.equal(fake.values(id, '人員').length, 5);
+});
+
+test('修改紀錄：管理員改的由總部的程式記（寫名字、改之前後），總部改的由 App 記；管理員讀不到，總部讀得到', async () => {
+  const { fake, d, id, s } = await withAdmin();
+  const place = s.Store.list('locations').find(p => p.name === '大華貿易');
+  s.Store.update('locations', place.id, { name: '大華貿易 2F' });
+  s.Store.add('readings', { ...s.Refs.blankRecord('readings'), device: '26-0001', date: '2026-11-01', bw: 150 });
+  await s.Sync.syncNow();
+  assert.deepEqual(plain(fake.log.filter(r => r[3] === '位置' && r[5] === '名稱')), [['t', '阿芳', '修改', '位置', '大華貿易 2F', '名稱', '大華貿易', '大華貿易 2F', place.id]]);
+  assert.ok(fake.log.some(r => r[2] === '新增' && r[3] === '抄表' && r[4] === '26-0001 2026/11/01'));
+  assert.deepEqual(plain(await s.Sync.readLog()), []);
+  await d.Sync.syncNow();
+  const n = (await d.Sync.readLog()).length;
+  const dev = d.Store.list('devices').find(x => x.code === '26-0001');
+  d.Store.update('devices', dev.id, { buyDate: '2026-02-03', price: 500 });
+  await d.Sync.syncNow();
+  const rows = plain(await d.Sync.readLog()).slice(n);
+  assert.deepEqual(rows.map(r => [r.who, r.what, r.table, r.field, r.old, r.now, r.id]), [
+    ['總部', '修改', '設備', '購買日期', '', '2026/02/03', dev.id],
+    ['總部', '修改', '設備', '購買金額', '', '500', dev.id],
+  ]);
+  // 沒有改東西的同步不記
+  await d.Sync.syncNow();
+  assert.equal((await d.Sync.readLog()).length, n + 2);
+  assert.ok(fake.sheet(id, '修改紀錄'));
+});
+
+test('修改紀錄寫不進去：不算同步失敗，留到下次補上', async () => {
+  const { fake, d } = await hq();
+  const n = (await d.Sync.readLog()).length;
+  const real = fake.fetch;
+  const broken = async (url, opts) => (decodeURIComponent(url).includes("'修改紀錄'!A1:append") ? { status: 500, ok: false, text: async () => '{}' } : real(url, opts));
+  const s = device({ fetch: (u, o) => (s2.down ? broken(u, o) : real(u, o)) });
+  const s2 = { down: false };
+  await s.Sync.startLink();
+  s2.down = true;
+  s.Store.update('locations', s.Store.list('locations')[0].id, { note: '測試' });
+  await s.Sync.syncNow();
+  assert.equal(s.Sync.state().error, '');
+  assert.equal((await d.Sync.readLog()).length, n);
+  s2.down = false;
+  await s.Sync.syncNow();
+  const rows = await d.Sync.readLog();
+  assert.equal(rows.length, n + 1);
+  assert.equal(rows.at(-1).now, '測試');
 });

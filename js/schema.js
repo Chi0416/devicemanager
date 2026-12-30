@@ -96,6 +96,8 @@
 //                       { label 按鈕上的字, keys 帶過去的欄位, watch 改了這些欄位時 note 變橘色, note 按鈕下面的說明 }
 //   （資料表）action:    編輯時表單下面另一個按鈕（和 copy 同一個位置，人員的「複製邀請連結」）：
 //                       { key, label 按鈕上的字, show(這一筆) 要不要出現, note(這一筆) 按鈕下面的說明 }；按了交給 app.js（Form.init 的 action）
+//   hqOnly:    管理員不能改、只有總部能改的欄位：hqOnly(這一筆，新增時是 null) 為 true 時只顯示（人員的登入權限）
+//   （資料表）removeBlock: 不能刪的原因：removeBlock(這一筆)，可以刪時是空字串
 //   （資料表）history:   編輯時表單最下面的修改紀錄：history(這一筆) 回傳 [{ date, text }]
 //   （資料表）readOnly:  只能看：沒有新增按鈕，打開一筆時全部只顯示，沒有儲存、刪除（手冊，資料只從試算表來）
 //   （資料表）once:      新增時沒有「儲存，再新增一筆」（異動、抄表、翻新、合約：一次一筆，連續輸入很容易同一台機器多存一筆）
@@ -235,6 +237,9 @@ function warrantyNote(r) {
 // 停用的選項、廠商；離職日已經過了的人員
 const notDisabled = r => !r.disabled;
 const stillHere = r => !r.leaveDate || r.leaveDate > U.today();
+// 人員：可以登入的（業務員、管理員）；現在登入的是管理員，不是總部（欄位的 hqOnly 不能改）
+const canLogin = r => !!(r?.sales || r?.edit);
+const onlyHq = () => typeof Sync !== 'undefined' && Sync.isEditor();
 
 // 紀錄（異動、合約、抄表、保養、翻新、選配件）共用的欄位；計算見 records.js
 //   設備：存設備編號（24-0001）；表單上寫「位置」，打位置找設備（一個位置放一台），下面寫編號和名稱
@@ -588,6 +593,7 @@ const SCHEMAS = {
   //     空白不算帳：機器放到這個位置後第一次抄的是起點（下一次從它算起），其他的是順便抄（見 records.js 的 isStart）
   readings: {
     title: '抄表',
+    warnAfter: r => Records.countWarn('readings', r),
     once: true,
     // 結算月份空白的（起點、順便抄）：照抄表日期排，標題寫「結算月份空白」
     period: { key: 'month', unit: 'month', label: '結算月份', then: 'date', fallback: 'date', emptyHead: '結算月份空白' },
@@ -624,8 +630,12 @@ const SCHEMAS = {
   },
 
   // 保養：在哪裡換了哪個；一筆記一個項目（從保養項目清單選），同一趟換了好幾樣，用「儲存，再新增一筆」接著填（日期留著）
+  //   計數器歸零也是一筆保養（從設備詳情登記，項目不在清單裡、不能改），張數填歸零前最後的，先帶好（見 records.js 的 resetLines）
   maintenance: {
     title: '保養',
+    formTitle: r => (r && Records.isReset(r) ? '計數器歸零' : '保養'),
+    removeNote: r => Records.resetRemoveNote(r),
+    warnAfter: r => Records.countWarn('maintenance', r),
     period: recordMonth('date'),
     // 卡片：標題寫項目；下面黑白、彩色兩欄（使用量：上次換同一項到這次，計數器），跟抄表卡片一樣排；最下面備註
     card: { title: r => r.item || '保養', grid: [], cols: r => Records.workCols(r) },
@@ -650,10 +660,11 @@ const SCHEMAS = {
       deviceField(),
       dateField('date', '日期', { keep: true }),
       // 下面寫這台上次換這一項是哪天、到現在印了幾張（換得太快時提醒）
-      { key: 'item', label: '項目', type: 'ref', ref: 'options', list: '保養項目', note: v => Records.itemNote(v), noteLines: 2 },
+      { key: 'item', label: '項目', type: 'ref', ref: 'options', list: '保養項目', note: v => Records.itemNote(v), noteLines: 2,
+        lock: r => (Records.isReset(r) ? '張數是歸零前最後的' : ''), check: v => Records.itemCheck(v) },
       // 張數下面只寫上次的（使用量看項目下面的，見 records.js 的 countNote）
-      countField('bw', '黑白張數', { note: v => Records.countNote(v, 'bw', false) }),
-      countField('color', '彩色張數', { note: v => Records.countNote(v, 'color', false) }),
+      countField('bw', '黑白張數', { note: v => Records.countNote(v, 'bw', false), calc: v => Records.resetCount(v, 'bw') }),
+      countField('color', '彩色張數', { note: v => Records.countNote(v, 'color', false), calc: v => Records.resetCount(v, 'color') }),
       noteField(),
       byField(),
       reportField(),
@@ -854,17 +865,23 @@ const SCHEMAS = {
   people: {
     title: '人員',
     noList: true,
-    // 業務員：存好之後表單下面有「複製邀請連結」（見 app.js 的 invite）
-    action: { key: 'invite', label: '複製邀請連結', show: r => !!(r?.sales && String(r.email ?? '').trim() && stillHere(r)),
+    // 登入權限（只有總部能改，總部的程式也會擋，見 meter.gs 的 guardEdit_）：
+    //   業務員（sales）：看自己負責的，新增抄表、保養；也決定會不會出現在業務員的選單裡
+    //   管理員（edit，試算表上的標題是「改全部」）：看全部、改全部；自己也跑業務的兩個都勾
+    // 可以登入的：存好之後表單下面有「複製邀請連結」（見 app.js 的 invite）
+    action: { key: 'invite', label: '複製邀請連結', show: r => !!(canLogin(r) && String(r.email ?? '').trim() && stillHere(r)),
       note: r => `傳給${r.name}，用 ${r.email} 登入；這個 Gmail 要先加進 Google Cloud 的測試使用者` },
-    target: { name: 'name', active: stillHere, sub: r => U.joinOnce([r.jobTitle, r.dept, r.sales && '業務員'], ' · '), pickSub: r => r.dept,
+    describe: r => r.name,
+    target: { name: 'name', active: stillHere, sub: r => U.joinOnce([r.jobTitle, r.dept, r.edit ? '管理員' : r.sales && '業務員'], ' · '), pickSub: r => r.dept,
       off: '已離職', removeHint: '不再使用的話，可以填「離職日」' },
     unique: [['code'], ['name']],
     uniqueMsg: (dup, keys) => (keys[0] === 'code'
       ? `員工編號 ${dup.code} 已經用過了（${dup.name}）`
       : `已經有「${dup.name}」了；同名的話可以寫成「${dup.name}（部門）」`),
-    // 人員頁的卡片（見 people.js）：小字寫職稱、部門；勾了業務員有標籤，職稱、部門已經寫業務員的不加，才不會寫兩次
-    card: { sub: r => U.joinOnce([r.jobTitle, r.dept], ' · '), salesTag: r => !!r.sales && ![r.jobTitle, r.dept].some(v => String(v ?? '').trim() === '業務員') },
+    // 可以登入的人只有總部能刪
+    removeBlock: r => (onlyHq() && canLogin(r) ? '可以登入的人只有總部能刪除' : ''),
+    // 人員頁的卡片（見 people.js）：小字寫職稱、部門；標籤寫管理員、業務員，職稱、部門已經寫一樣的字就不加，才不會寫兩次
+    card: { sub: r => U.joinOnce([r.jobTitle, r.dept], ' · '), tag: r => { const t = r.edit ? '管理員' : r.sales ? '業務員' : ''; return [r.jobTitle, r.dept].some(v => String(v ?? '').trim() === t) ? '' : t; } },
     // 表單上：基本資料、登入權限（後來加的一組，放在一起）、其他
     formOrder: ['name', 'code', 'jobTitle', 'dept', 'phone', 'email', 'joinDate', 'leaveDate', 'sales', 'edit', 'perms', 'all', 'note'],
     fields: [
@@ -873,18 +890,18 @@ const SCHEMAS = {
       { key: 'jobTitle',  label: '職稱',     type: 'text', optional: true },
       { key: 'dept',      label: '部門',     type: 'text', optional: true },
       { key: 'phone',     label: '電話',     type: 'tel', optional: true },
-      { key: 'email',     label: 'Email',    type: 'email', optional: true, hint: '業務員用這個 Gmail 登入',
-        check: v => (v.sales === 'true' && !String(v.email ?? '').trim() ? '業務員要填 Email' : '') },
-      { key: 'sales',     label: '業務員',   type: 'flag', optional: true, hint: '負責的客戶在位置上選', section: '登入權限' },
-      { key: 'perms',     label: '權限',     type: 'multi', choices: SALES_PERMS, optional: true, full: true, hint: '只能新增，不能改、不能刪',
+      { key: 'email',     label: 'Email',    type: 'email', optional: true, hint: '用這個 Gmail 登入', hqOnly: canLogin,
+        check: v => ((v.sales === 'true' || v.edit === 'true') && !String(v.email ?? '').trim() ? '要登入的人要填 Email' : '') },
+      { key: 'sales',     label: '業務員',   type: 'flag', optional: true, hint: '看自己負責的客戶，負責哪些在位置上選', section: '登入權限', hqOnly: () => true },
+      { key: 'perms',     label: '權限',     type: 'multi', choices: SALES_PERMS, optional: true, full: true, hint: '只能新增，不能改、不能刪', hqOnly: () => true,
         showIf: v => v.sales === 'true' && v.edit !== 'true', calc: v => (v.sales === 'true' ? SALES_PERMS.join('、') : '') },
-      { key: 'all',       label: '看全部',   type: 'flag', optional: true, hint: '看得到所有的客戶，不只自己負責的（主管用）',
-        showIf: v => v.sales === 'true' && v.edit !== 'true' },
-      // 改全部：用自己的 Gmail，看得到、改得到全部，和總部一樣（見 sync.js 的 isEditor）；勾了就不用權限、看全部；表單上排在業務員下面
-      { key: 'edit',      label: '改全部',   type: 'flag', optional: true, hint: '看得到、改得到全部，和總部一樣（主管用）',
-        showIf: v => v.sales === 'true' },
+      { key: 'all',       label: '看全部',   type: 'flag', optional: true, hint: '看得到所有的客戶，不只自己負責的', hqOnly: () => true,
+        showIf: v => v.all === 'true' && v.sales === 'true' && v.edit !== 'true' }, // 以前勾過的才出現，不再給新的人勾
+      // 管理員：用自己的 Gmail，看得到、改得到全部（見 sync.js 的 isEditor）；勾了就不用權限、看全部；表單上排在業務員下面
+      //   試算表的標題照舊是「改全部」：改了標題，還沒重貼的總部程式會認不得
+      { key: 'edit',      label: '改全部',   formLabel: '管理員', type: 'flag', optional: true, hint: '看全部、改全部', hqOnly: () => true },
       { key: 'joinDate',  label: '入職日',   type: 'date', optional: true },
-      { key: 'leaveDate', label: '離職日',   type: 'date', optional: true, hint: '這天以後不會出現在選單裡' },
+      { key: 'leaveDate', label: '離職日',   type: 'date', optional: true, hqOnly: canLogin, hint: '這天以後不會出現在選單裡' },
       { key: 'note',      label: '備註',     type: 'text', optional: true, full: true, multiline: true, section: '其他' },
     ],
   },

@@ -381,11 +381,13 @@ test('業務員：人員勾業務員、預設全部權限、要填 Email；位�
   // 人員：勾了業務員才有權限，權限預設全部打開；業務員一定要填 Email
   assert.equal(field('people', 'perms').showIf({ sales: '' }), false);
   assert.equal(field('people', 'perms').calc({ sales: 'true' }), '記抄表、記保養');
-  assert.equal(field('people', 'all').showIf({ sales: 'true' }), true); // 看全部：勾了業務員才有
+  assert.equal(field('people', 'all').showIf({ sales: 'true' }), false); // 看全部：以前勾過的才出現
+  assert.equal(field('people', 'all').showIf({ sales: 'true', all: 'true' }), true);
   assert.equal(field('people', 'all').showIf({ sales: '' }), false);
   assert.equal(field('people', 'perms').calc({ sales: '' }), '');
   const email = field('people', 'email').check;
-  assert.equal(email({ sales: 'true', email: ' ' }), '業務員要填 Email');
+  assert.equal(email({ sales: 'true', email: ' ' }), '要登入的人要填 Email');
+  assert.equal(email({ edit: 'true', email: '' }), '要登入的人要填 Email');
   assert.equal(email({ sales: 'true', email: 'a@gmail.com' }), '');
   assert.equal(email({ sales: '', email: '' }), '');
   const a = add('people', { name: '阿明', email: 'a@gmail.com', sales: true, perms: '記抄表、記保養' });
@@ -1051,7 +1053,7 @@ test('抄表：同一天好幾筆（自動抄表一天寄好幾封）照張數�
   assert.equal(Records.countNote({ ...b, bw: '122961' }, 'bw'), '上次 122,000（10/01）\n使用量 961');
   // 新增：同一天的都算之前，打得比較少就提醒
   assert.deepEqual(plain(Records.countNote({ device: '24-0001', date: '2026-10-20', bw: '122950', id: null }, 'bw')),
-    { text: '上次 122,962（10/20）\n比上次少', warn: true });
+    { text: '上次 122,962（10/20）\n比上次少，歸零過先補登', warn: true });
 });
 
 test('抄表：表單上寫上次的張數和使用量；新增時同一天的都算之前，編輯時不跟自己比', () => {
@@ -1060,7 +1062,7 @@ test('抄表：表單上寫上次的張數和使用量；新增時同一天的�
   // 兩行：上次（今年的日期不寫年）／使用量或比上次少
   assert.equal(Records.countNote({ device: '24-0001', date: '2026-09-25', bw: '12,000', id: null }, 'bw'), '上次 11,500（08/25）\n使用量 500');
   assert.deepEqual(plain(Records.countNote({ device: '24-0001', date: '2026-08-25', bw: '11000', id: null }, 'bw')),
-    { text: '上次 11,500（08/25）\n比上次少', warn: true });
+    { text: '上次 11,500（08/25）\n比上次少，歸零過先補登', warn: true });
   assert.equal(Records.countNote({ device: '24-0001', date: '2026-09-25', color: '', id: null }, 'color'), '上次 620（08/25）');
   assert.equal(Records.countNote({ device: '24-0001', date: '2026-08-25', bw: '11500', id: r1.id }, 'bw'), ''); // 第一筆，前面沒有
   assert.equal(Records.countNote({ device: '', date: '2026-09-25', bw: '1', id: null }, 'bw'), '');
@@ -1314,7 +1316,7 @@ test('抄表卡片的使用量跟算帳一樣：中間保養填的張數、順�
   // 表單（10/04 新增）：上次寫 09/05 那筆結算的，使用量跟卡片一樣；比順便抄、保養填的少照樣提醒
   const bw = SCHEMAS.readings.fields.find(f => f.key === 'bw');
   assert.equal(bw.note({ device: '24-0001', date: '2026-10-04', bw: '190,300', id: null }), '上次 187,600（09/05）\n使用量 2,700');
-  assert.deepEqual(plain(bw.note({ device: '24-0001', date: '2026-10-04', bw: '189,400', id: null })), { text: '上次 189,500（09/25）\n比上次少', warn: true });
+  assert.deepEqual(plain(bw.note({ device: '24-0001', date: '2026-10-04', bw: '189,400', id: null })), { text: '上次 189,500（09/25）\n比上次少，歸零過先補登', warn: true });
 });
 
 test('保養卡片的使用量：上次換同一項到這次（黑白、彩色分開）；上次沒填張數的照抄表推算寫「約」；比上次少橘字；表單張數下面不寫使用量', () => {
@@ -1339,6 +1341,246 @@ test('保養卡片的使用量：上次換同一項到這次（黑白、彩色�
   const typed = { device: '24-0001', date: '2026-08-15', item: '碳粉 K', bw: '112,000', id: null };
   assert.equal(SCHEMAS.maintenance.fields.find(f => f.key === 'bw').note(typed), '上次 108,000（08/01）');
   assert.equal(SCHEMAS.readings.fields.find(f => f.key === 'bw').note(typed), '上次 108,000（08/01）\n使用量 4,000');
+});
+
+// ---------- 計數器歸零：記成一筆保養，張數填歸零前最後的，之後的接著算 ----------
+// #1001 8/1 裝到大華；read、work 記抄表、保養，use 是卡片上黑白的使用量
+function withReset({ sales = false } = {}) {
+  const a = sales ? app({ sales: true, all: true }) : app();
+  a.add('locations', { code: WH, name: '公司倉庫', stock: true });
+  a.add('locations', { code: DH, name: '大華貿易 3F' });
+  a.add('locations', { code: AX, name: '安心診所 櫃台' });
+  a.add('devices', { code: '24-0001', name: '#1001', serial: 'S1', status: '出租中', location: DH });
+  const move = (date, type, from, to) => { a.add('moves', { device: '24-0001', date, type, from, to }); a.Records.syncLocations(); };
+  move('2026-01-01', '安裝', WH, DH);
+  const read = (date, month, bw, more = {}) => a.add('readings', { device: '24-0001', date, month, bw, ...more });
+  const work = (date, item, bw, more = {}) => a.add('maintenance', { device: '24-0001', date, item, bw, ...more });
+  const reset = (date, bw, more) => work(date, '計數器歸零', bw, more);
+  const use = r => {
+    const t = a.Store.get('readings', r.id) ? 'readings' : 'maintenance';
+    return plain(a.SCHEMAS[t].card.cols(a.Store.get(t, r.id)))[0]?.use;
+  };
+  const place = code => plain(a.Records.placeUsage(code)).map(p => [p.month, p.bw]);
+  return { ...a, move, read, work, reset, use, place };
+}
+
+test('計數器歸零：抄表的使用量是歸零前加歸零後，下一期照常；黑白、彩色分開；位置用量一樣；刪掉歸零就變回比上次少', () => {
+  const { Store, Records, read, reset, use, place } = withReset();
+  read('2026-01-01', '', 100000, { color: 5000 });
+  read('2026-06-30', '2026-06', 110000, { color: 6000 });
+  const z = reset('2026-07-10', 113000, { color: 6100 });
+  const jul = read('2026-07-31', '2026-07', 4000, { color: 50 });
+  const aug = read('2026-08-31', '2026-08', 9000, { color: 80 });
+  assert.deepEqual(plain(Records.readingCols(jul)),
+    [{ label: '黑白', use: '7,000', tone: '', count: '4,000' }, { label: '彩色', use: '150', tone: '', count: '50' }]);
+  assert.equal(use(aug), '5,000');
+  assert.deepEqual(place(DH), [['2026-06', 10000], ['2026-07', 7000], ['2026-08', 5000]]);
+  // 表單上預告的一樣
+  assert.match(Records.countNote({ device: '24-0001', date: '2026-07-31', bw: '4,000', id: jul.id }, 'bw'), /使用量 7,000$/);
+  // 歸零那筆：只寫歸零前的張數，沒有使用量，不是耗材
+  assert.deepEqual(plain(Records.workCols(z))[0], { label: '黑白', use: '—', tone: 'muted', count: '113,000' });
+  assert.ok(!Records.consumablesAt(DH).some(x => x.item === '計數器歸零'));
+  // 改歸零前的張數、刪掉：馬上跟著算
+  Store.update('maintenance', z.id, { bw: 112000 });
+  assert.equal(use(jul), '6,000');
+  Store.remove('maintenance', z.id);
+  assert.equal(use(jul), '比上次少');
+});
+
+test('計數器歸零：換碳粉跟上次換同一支比，歸零好幾次都接起來，不會抓到更早的歸零', () => {
+  const { work, reset, read, use } = withReset();
+  read('2026-01-01', '', 100000);
+  const k1 = work('2026-02-01', '碳粉 K', 102000);
+  reset('2026-03-01', 105000);
+  const k2 = work('2026-04-01', '碳粉 K', 3000);
+  reset('2026-05-01', 9000);
+  reset('2026-06-01', 2000);
+  const k3 = work('2026-07-01', '碳粉 K', 4000);
+  const k4 = work('2026-08-01', '碳粉 K', 12000);
+  assert.deepEqual([k1, k2, k3, k4].map(use), ['2,000', '6,000', '12,000', '8,000']);
+});
+
+test('計數器歸零當天：照輸入的先後；比歸零前知道的還少的一定算歸零後（補登歸零）', () => {
+  // 先換碳粉再歸零、先歸零再換碳粉；舊張數很小也分得出來
+  const a = withReset();
+  a.read('2026-01-01', '', 100);
+  const before = a.work('2026-03-01', '碳粉 K', 300, { id: 'a1' });
+  a.reset('2026-03-01', 500, { id: 'a2' });
+  const after = a.work('2026-03-01', '碳粉 C', 250, { id: 'a3', color: 5 });
+  const later = a.work('2026-04-01', '碳粉 K', 1000);
+  assert.equal(a.use(before), '200');
+  assert.equal(a.use(after), '650'); // 裝機 100 → 歸零前 500，再加歸零後 250
+  assert.equal(a.use(later), '1,200'); // 300 → 500，再加 1,000
+  // 先存了歸零後的碳粉，同一天才補登歸零
+  const b = withReset();
+  b.read('2026-01-01', '', 100000);
+  const k = b.work('2026-03-01', '碳粉 K', 5, { id: 'b1' });
+  b.reset('2026-03-01', 113000, { id: 'b2' });
+  assert.equal(b.use(k), '13,005');
+});
+
+test('計數器歸零：碳粉張數留空照前後推算，之後補上就照補的算；歸零前張數留空用之前最新的', () => {
+  const { Store, read, work, reset, use } = withReset();
+  read('2026-01-01', '', 100000);
+  work('2026-09-01', '碳粉 K', 110000);
+  const z = reset('2026-10-10', 113000);
+  const blank = work('2026-10-20', '碳粉 K', null);
+  const last = work('2026-11-05', '碳粉 K', 4000);
+  assert.equal(use(blank), undefined);
+  assert.equal(use(last), '約 2,462');
+  Store.update('maintenance', blank.id, { bw: 1000 });
+  assert.deepEqual([use(blank), use(last)], ['4,000', '3,000']);
+  Store.update('maintenance', z.id, { bw: null });
+  assert.equal(use(blank), '1,000'); // 110,000 之後印的不知道，只算歸零後的
+});
+
+test('計數器歸零：在倉庫歸零再裝到新客戶，兩邊分開算；撤機、裝機都沒抄表時，原本客戶的不算到新客戶', () => {
+  // 都有抄
+  const a = withReset();
+  a.read('2026-01-01', '', 100000);
+  a.read('2026-06-30', '2026-06', 110000);
+  a.move('2026-07-05', '撤機', DH, WH);
+  a.read('2026-07-05', '2026-07', 113000);
+  a.reset('2026-07-08', 113020);
+  a.move('2026-07-20', '安裝', WH, AX);
+  const start = a.read('2026-07-20', '', 5);
+  a.read('2026-08-31', '2026-08', 2000);
+  assert.deepEqual(plain(a.Records.readingTag(start)), { label: '裝機抄表', cls: 'gray' });
+  assert.equal(a.Records.usageNote(start).warn, false); // 不再寫比上次少
+  assert.deepEqual(a.place(DH), [['2026-06', 10000], ['2026-07', 3000]]);
+  assert.deepEqual(a.place(AX), [['2026-08', 1995]]);
+  // 都沒抄：新客戶從歸零後的 0 算
+  const b = withReset();
+  b.read('2026-01-01', '', 100000);
+  b.read('2026-06-30', '2026-06', 110000);
+  b.move('2026-07-05', '撤機', DH, WH);
+  b.reset('2026-07-08', 113000);
+  b.move('2026-07-20', '安裝', WH, AX);
+  const aug = b.read('2026-08-31', '2026-08', 2000);
+  assert.deepEqual(b.place(AX), [['2026-08', 2000]]);
+  assert.equal(b.use(aug), '2,000');
+  assert.deepEqual(b.place(DH), [['2026-06', 10000]]);
+});
+
+test('計數器歸零：業務員抄歸零後的張數存得了，跟歸零後的比；沒有歸零、真的比較少的照舊擋', () => {
+  const a = withReset({ sales: true });
+  a.read('2026-01-01', '', 100000);
+  const check = (date, bw) => a.Records.countCheck({ device: '24-0001', date, bw, id: null }, 'bw');
+  assert.match(check('2026-08-01', '4000'), /比上一次/);
+  a.reset('2026-07-10', 113000);
+  assert.equal(check('2026-08-01', '4000'), '');
+  a.read('2026-08-01', '2026-07', 4000);
+  assert.match(check('2026-08-31', '3000'), /比上一次（4,000/);
+});
+
+test('計數器歸零：耗材接著累計；最新回報是歸零後的照樣用，歸零當天的回報看張數', () => {
+  const a = withReset();
+  a.read('2026-01-01', '', 100000);
+  a.work('2026-02-01', '感光鼓', 101000);
+  a.reset('2026-07-10', 113000);
+  a.read('2026-07-31', '2026-07', 4000);
+  const used = report => plain(a.Records.consumablesAt(DH, undefined, report ? [{ serial: 'S1', ...report }] : [])).find(x => x.item === '感光鼓').used;
+  assert.equal(used(null), 16000);
+  assert.equal(used({ date: '2026-08-05', bw: 5000, color: null }), 17000);
+  const b = withReset();
+  b.read('2026-01-01', '', 100000);
+  b.reset('2026-07-10', 113000);
+  const drum = bw => plain(b.Records.consumablesAt(DH, undefined, [{ serial: 'S1', date: '2026-07-10', bw, color: null }])).find(x => x.item === '感光鼓').used;
+  assert.equal(drum(113000), 13000); // 早上歸零前回報的
+  assert.equal(drum(20), 13020); // 歸零後回報的
+});
+
+test('計數器歸零：別台沒歸零的完全不受影響', () => {
+  const a = withReset();
+  a.add('devices', { code: '25-0001', name: '#1002', location: AX });
+  a.add('readings', { device: '25-0001', date: '2026-01-01', month: '', bw: 500 });
+  a.reset('2026-07-10', 113000);
+  const r = a.add('readings', { device: '25-0001', date: '2026-08-01', month: '2026-07', bw: 400 });
+  assert.equal(a.use(r), '比上次少');
+});
+
+test('計數器歸零的表單：機器、項目帶好不能改；張數帶那天以前最新的（抄表、保養、最新回報），改日期重新帶；比之前知道的少存不了', () => {
+  const { Store, Records, SCHEMAS, read, work, reset, field } = withReset();
+  read('2026-01-01', '', 100000, { color: 5000 });
+  work('2026-06-01', '碳粉 K', 109000);
+  const d = Store.list('devices')[0];
+  const [preset, opts] = plain(Records.resetForm(d));
+  assert.deepEqual([preset, opts.fixed, opts.once], [{ device: '24-0001', item: '計數器歸零' }, ['device', 'item'], true]);
+  assert.equal(SCHEMAS.maintenance.formTitle(preset), '計數器歸零');
+  assert.equal(SCHEMAS.maintenance.formTitle({}), '保養');
+  const bw = field('maintenance', 'bw');
+  const color = field('maintenance', 'color');
+  const v = (date, more = {}) => ({ ...preset, date, bw: '', color: '', id: null, ...more });
+  assert.equal(bw.calc(v('2026-07-10')), 109000);
+  assert.equal(bw.calc(v('2026-03-01')), 100000); // 改日期：那天以前的
+  assert.equal(color.calc(v('2026-07-10')), 5000);
+  assert.equal(bw.calc(v('')), '');
+  assert.equal(bw.calc({ ...v('2026-07-10'), item: '碳粉 K' }), ''); // 平常的保養不帶
+  assert.equal(bw.note(v('2026-07-10')), '上次 109,000（06/01）\n保養');
+  assert.match(bw.check(v('2026-07-10', { bw: '4000' })), /比歸零前最後知道的（109,000，06\/01 保養）少/);
+  assert.equal(bw.check(v('2026-07-10', { bw: '109,000' })), '');
+  assert.equal(bw.check(v('2026-07-10')), '填歸零前最後的張數');
+  assert.equal(color.check(v('2026-07-10')), ''); // 彩色可以空白
+  // 第二次歸零：只看上一次歸零之後的
+  reset('2026-07-10', 113000);
+  read('2026-07-31', '2026-07', 4000);
+  assert.equal(bw.calc(v('2026-09-01')), 4000);
+  assert.equal(bw.check(v('2026-09-01', { bw: '5000' })), '');
+});
+
+test('計數器歸零的表單：最新回報比較新就帶回報的，已經變少的（可能歸零後了）不帶；補登時同一天歸零後的不帶', () => {
+  const calc = (report, date = '2026-07-10') => {
+    const a = withReset();
+    a.read('2026-01-01', '', 100000);
+    a.work('2026-07-10', '碳粉 K', 5);
+    a.Store.toner = () => [{ serial: 'S1', color: null, ...report }];
+    return a.field('maintenance', 'bw').calc({ device: '24-0001', item: '計數器歸零', date, id: null });
+  };
+  assert.equal(calc({ date: '2026-07-09', bw: 112800 }), 112800);
+  assert.equal(calc({ date: '2026-07-10', bw: 20 }), 100000);
+  assert.equal(calc({ date: '2026-07-15', bw: 114000 }), 100000); // 歸零那天之後才回報的
+});
+
+test('計數器歸零：只有管理員能登記；編輯時項目不能改；不列成清單裡沒有的項目', () => {
+  const a = withReset();
+  const z = a.reset('2026-07-10', 113000);
+  const item = a.field('maintenance', 'item');
+  assert.ok(item.lock(z));
+  assert.equal(item.lock({ item: '碳粉 K' }), '');
+  assert.equal(a.Records.canReset(), true);
+  assert.equal(item.check({ item: '計數器歸零' }), '');
+  assert.ok(!a.Refs.missing().some(s => plain(s.values).includes('計數器歸零')));
+  assert.match(a.SCHEMAS.maintenance.removeNote(z), /比上次少/);
+  const s = withReset({ sales: true });
+  assert.equal(s.Records.canReset(), false);
+  assert.equal(s.field('maintenance', 'item').check({ item: '計數器歸零' }), '計數器歸零請找管理員登記');
+});
+
+test('計數器歸零：卡片下面寫歸零前＋歸零後；填成歸零前的張數時問一下；比上次少存好後寫去哪裡補登', () => {
+  const { Store, Records, SCHEMAS, read, work, reset, field } = withReset();
+  const line = (t, r) => plain(SCHEMAS[t].note(Store.get(t, r.id)))?.text;
+  read('2026-01-01', '', 100000, { color: 5000 });
+  read('2026-06-30', '2026-06', 110000, { color: 6000 });
+  work('2026-06-30', '碳粉 K', 110000);
+  const jul = read('2026-07-31', '2026-07', 4000, { color: 50, note: '櫃台' });
+  assert.match(SCHEMAS.readings.warnAfter(jul), /計數器歸零過的話，到設備詳情/);
+  const note = bw => plain(field('readings', 'bw').note({ device: '24-0001', date: '2026-07-20', month: '2026-07', bw, id: null }));
+  assert.deepEqual(note('4,000'), { text: '上次 110,000（06/30）\n比上次少，歸零過先補登', warn: true });
+  const z = reset('2026-07-10', 113000, { color: 6100 });
+  assert.equal(SCHEMAS.readings.warnAfter(jul), '');
+  assert.equal(line('readings', jul), '黑白 歸零前 3,000＋歸零後 4,000・彩色 歸零前 100＋歸零後 50・櫃台');
+  assert.equal(line('maintenance', z), '張數是歸零前的');
+  assert.equal(note('4,000'), '07/10 歸零過\n使用量 7,000');
+  assert.deepEqual(note('113,500'), { text: '07/10 歸零過\n是歸零前的張數嗎？', warn: true });
+  const k = work('2026-08-05', '碳粉 K', 4500);
+  assert.equal(line('maintenance', k), '歸零前 3,000＋歸零後 4,500');
+  const aug = read('2026-08-31', '2026-08', 9000, { color: 80 });
+  assert.equal(line('readings', aug), undefined); // 沒跨過歸零的不寫
+  // 之後的張數長到超過歸零前的，不再問
+  assert.equal(plain(field('readings', 'bw').note({ device: '24-0001', date: '2026-12-31', month: '2026-12', bw: '120,000', id: null })), '上次 9,000（08/31）\n使用量 111,000');
+  // 刪掉的不提醒
+  Store.remove('readings', aug.id);
+  assert.equal(SCHEMAS.readings.warnAfter(aug), '');
 });
 
 test('翻新：翻新日期、入庫日、工程師（人員）、序號、國別（美／日）、廠商或來源、噴漆；沒有費用、張數', () => {
@@ -2656,11 +2898,11 @@ test('不同欄位寫一樣的字只寫一次：人員', () => {
   assert.equal(Refs.sub('people', person({ jobTitle: '資深業務員', dept: '業務部', sales: true })), '資深業務員 · 業務部 · 業務員');
   assert.equal(Refs.sub('people', person({ sales: false })), '');
   // 人員頁的卡片：業務員只寫一次，職稱寫了就不加標籤；職稱沒寫的靠標籤看出來
-  const shown = rec => { const r = person(rec); return [card(r), SCHEMAS.people.card.salesTag(r)]; };
-  assert.deepEqual(shown({ jobTitle: '業務員', dept: '業務部', sales: true }), ['業務員 · 業務部', false]);
-  assert.deepEqual(shown({ jobTitle: '業務員', dept: '業務部', sales: false }), ['業務員 · 業務部', false]);
-  assert.deepEqual(shown({ jobTitle: ' 業務員 ', sales: true }), ['業務員', false]);
-  assert.deepEqual(shown({ jobTitle: '資深業務員', dept: '業務部', sales: true }), ['資深業務員 · 業務部', true]);
-  assert.deepEqual(shown({ dept: '業務部', sales: true }), ['業務部', true]);
-  assert.deepEqual(shown({ jobTitle: '業務', dept: '業務', sales: false }), ['業務', false]);
+  const shown = rec => { const r = person(rec); return [card(r), SCHEMAS.people.card.tag(r)]; };
+  assert.deepEqual(shown({ jobTitle: '業務員', dept: '業務部', sales: true }), ['業務員 · 業務部', '']);
+  assert.deepEqual(shown({ jobTitle: '業務員', dept: '業務部', sales: false }), ['業務員 · 業務部', '']);
+  assert.deepEqual(shown({ jobTitle: ' 業務員 ', sales: true }), ['業務員', '']);
+  assert.deepEqual(shown({ jobTitle: '資深業務員', dept: '業務部', sales: true }), ['資深業務員 · 業務部', '業務員']);
+  assert.deepEqual(shown({ dept: '業務部', sales: true }), ['業務部', '業務員']);
+  assert.deepEqual(shown({ jobTitle: '業務', dept: '業務', sales: false }), ['業務', '']);
 });

@@ -180,7 +180,7 @@ const Refs = (() => {
   }
 
   // 用過、但不在清單裡的值（在試算表裡手打的、清單功能做好之前填的）：[{ key, ref, name, field, values }]
-  //   每個範圍一組；同一個範圍有好幾個欄位時合在一起
+  //   每個範圍一組；同一個範圍有好幾個欄位時合在一起；計數器歸零是系統的項目，不用加進清單
   //   存編號的（紀錄的設備欄、位置）不算：打的字不能當編號加進清單；找不到的另外提醒（見 records.js 的 orphans、lostPlaces）
   function missing() {
     const scopes = new Map();
@@ -188,7 +188,7 @@ const Refs = (() => {
       const key = scopeKey(field);
       if (!scopes.has(key)) scopes.set(key, { key, ref: field.ref, name: scopeName(field), field, values: new Set() });
       Store.list(table).forEach(r => {
-        usedValues(field, r).forEach(v => { if (!find(field, v)) scopes.get(key).values.add(v); });
+        usedValues(field, r).forEach(v => { if (!find(field, v) && !(table === 'maintenance' && field.key === 'item' && Records.isReset(r))) scopes.get(key).values.add(v); });
       });
     });
     return [...scopes.values()].filter(s => s.values.size).map(s => ({ ...s, values: [...s.values].sort(byName) }));

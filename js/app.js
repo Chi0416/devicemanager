@@ -224,8 +224,9 @@ Store.ready.then(() => {
         : st.meterNoSender ? { title: '自動抄表', note: '還沒填寄信用 Gmail', warn: true }
         : { title: '自動抄表', note: st.meterReadAt ? `上次讀信 ${U.fmtDateTime(st.meterReadAt)}` : '' }],
       ['backup', st.linked ? { title: '資料備份', ...dailyBackup(st) } : { title: '資料備份', note: t ? `上次匯出：${U.fmtDateTime(t)}` : '尚未匯出過備份' }],
+      ...(st.linked && !st.sales ? [['log', { title: '修改紀錄', note: '誰改了什麼' }]] : []),
       ['trash', { title: '回收桶', note: trashN ? '' : '是空的', uses: trashN ? `${trashN} 筆` : '' }],
-    ].filter(([k]) => !st.edit || k === 'lists') // 改全部的只有清單：總部程式、自動抄表、資料備份、回收桶是總部的
+    ].filter(([k]) => !st.edit || k === 'lists') // 管理員只有清單：總部程式、自動抄表、資料備份、修改紀錄、回收桶是總部的
       .map(([k, row]) => menuRow(`data-open="${k}"`, row)).join('');
   }
 
@@ -266,7 +267,7 @@ Store.ready.then(() => {
 
   function renderDailyBackup(st) {
     const el = $('daily-backup');
-    el.hidden = !st.linked || st.sales; // 業務員（包括改全部的）沒有這一頁
+    el.hidden = !st.linked || st.sales; // 業務員（包括管理員）沒有這一頁
     if (el.hidden) return;
     const { note, warn } = dailyBackup(st);
     el.innerHTML = `<b class="${warn ? 'warn-text' : ''}">${U.esc(note)}</b><br>`
@@ -300,9 +301,10 @@ Store.ready.then(() => {
   menu.addEventListener('click', e => { if (e.target === menu) menu.close(); }); // 點背景關閉
 
   // 設定的子頁（index.html 的 .settings-page）：疊在設定上面打開，返回、點背景回到設定
-  const pages = { lists: $('lists-page'), hq: $('hq-page'), meter: $('meter-page'), backup: $('backup-page'), trash: $('trash-page') };
+  const pages = { lists: $('lists-page'), hq: $('hq-page'), meter: $('meter-page'), backup: $('backup-page'), log: $('log-page'), trash: $('trash-page') };
   function openPage(key) {
     if (key === 'trash') renderTrash();
+    if (key === 'log') ChangeLog.open(pages.log.querySelector('.sheet-body'));
     pages[key].showModal();
     pages[key].querySelector('.sheet-body').scrollTop = 0;
   }
@@ -313,6 +315,9 @@ Store.ready.then(() => {
   Object.values(pages).forEach(dlg => dlg.addEventListener('click', e => {
     if (e.target === dlg || e.target.closest('[data-act="close"]')) dlg.close();
   }));
+
+  // 修改紀錄（見 log.js）：只有總部看得到
+  pages.log.addEventListener('click', e => { if (e.target.closest('[data-act="more-log"]')) ChangeLog.more(); });
 
   // ---------- 回收桶（見 trash.js）：只有總部看得到；還原、永久刪除、清空（要按兩次，不用瀏覽器的確認視窗） ----------
   let armed = null; // 按了第一次的按鈕：{ btn, text, timer }
@@ -492,11 +497,11 @@ Store.ready.then(() => {
     + '<button type="button" class="link-btn" data-act="redirect">改用整頁登入</button>。</p>';
 
   function renderCloud(st) {
-    $('cloud-head').textContent = st.sales ? '業務員' : 'Google 雲端硬碟';
+    $('cloud-head').textContent = st.edit ? '管理員' : st.sales ? '業務員' : 'Google 雲端硬碟';
     if (st.sales) {
-      // 改全部的（見 sync.js 的 isEditor）：和總部一樣，只是用自己的 Gmail
+      // 管理員（見 sync.js 的 isEditor）：看全部、改全部，用自己的 Gmail
       const can = st.edit ? '看全部、改全部' : `${salesCanText(st) ? `新增${salesCanText(st)}` : '只能看'}${st.salesAll ? '・看全部' : ''}`;
-      const scope = st.edit ? '看得到、改得到全部，和總部一樣'
+      const scope = st.edit ? '看得到、改得到全部；登入權限只有總部能改'
         : `${st.salesAll ? '看得到全部的客戶' : '只看得到你負責的客戶'}；新增的會送到總部，送出後不能改、不能刪`;
       cloudEl.innerHTML = `
         <ul class="member-list cloud-info">
@@ -527,7 +532,7 @@ Store.ready.then(() => {
         <button type="button" class="wide-btn primary" data-act="link" ${st.running ? 'disabled' : ''}>${st.running ? '連結中…' : '連結 Google 帳號'}</button>
         ${redirectNote}
         <div class="field join-link">
-          <label for="join-link">業務員：貼上管理員傳的邀請連結</label>
+          <label for="join-link">業務員、管理員：貼上邀請連結</label>
           <input id="join-link" type="url" inputmode="url" autocomplete="off" placeholder="https://…?join=…">
         </div>
         <button type="button" class="wide-btn" data-act="join" ${st.running ? 'disabled' : ''}>用邀請連結登入</button>`;
@@ -553,7 +558,7 @@ Store.ready.then(() => {
   // 業務員：沒有要送的資料，只有拿資料
   function salesStatusText(st) {
     if (st.running) return '更新中…';
-    if (st.denied) return st.error || '你現在不是業務員，請找管理員';
+    if (st.denied) return st.error || '你現在沒有登入權限，請找總部';
     if (st.offline) return st.pending ? `目前沒有網路，${st.pending} 筆會在連上網路後送出` : '目前沒有網路，看的是上次拿到的資料';
     if (st.error) return `更新失敗：${st.error}`;
     if (st.needLogin && st.pending) return `有 ${st.pending} 筆還沒送出，按「更新」重新登入`;
@@ -573,7 +578,7 @@ Store.ready.then(() => {
     else if (act === 'leave') {
       const n = Sync.state().pending;
       const lost = n ? `還有 ${n} 筆${Sync.isEditor() ? '修改' : '新增的'}沒有送出，離開就沒了。\n` : '';
-      if (confirm(`${lost}離開後，這台的資料會清掉，總部的資料不會動。之後要再看，請管理員重新傳邀請連結。\n\n確定離開？`)) Sync.leave();
+      if (confirm(`${lost}離開後，這台的資料會清掉，總部的資料不會動。之後要再看，請總部重新傳邀請連結。\n\n確定離開？`)) Sync.leave();
     }
     else if (act === 'inbox') {
       menu.close();
@@ -781,19 +786,19 @@ Store.ready.then(() => {
     } else if (invite && !st.sales) {
       // 收到邀請：這個瀏覽器現在是別人的資料時，先登出（資料留在試算表）或清掉（只存在這台的）
       if (st.linked) {
-        text = `收到業務員邀請。要換成業務員，這個瀏覽器的 ${st.email} 會先登出`;
-        btn = '換成業務員';
-        syncAction = () => Sync.logout(`換成業務員之前，會先同步，再清掉這台的資料。\n資料都留在 ${st.email} 的試算表裡，之後可以再登入。\n\n確定換成業務員？`);
+        text = `收到邀請。要用自己的 Gmail 登入，這個瀏覽器的 ${st.email} 會先登出`;
+        btn = '換過去';
+        syncAction = () => Sync.logout(`換過去之前，會先同步，再清掉這台的資料。\n資料都留在 ${st.email} 的試算表裡，之後可以再登入。\n\n確定換過去？`);
       } else if (Store.ownCount()) {
-        text = '收到業務員邀請。這台的資料只存在這台，換成業務員會清掉';
+        text = '收到邀請。這台的資料只存在這台，換過去會清掉';
         btn = '清掉';
         syncAction = () => {
-          if (!confirm('這台的資料沒有存到 Google，清掉就沒了；要留的話，先到設定「匯出 data.json」。\n\n確定清掉，換成業務員？')) return;
+          if (!confirm('這台的資料沒有存到 Google，清掉就沒了；要留的話，先到設定「匯出 data.json」。\n\n確定清掉，換過去？')) return;
           Store.wipe();
           Store.saved().then(() => location.reload());
         };
       } else {
-        text = '收到業務員邀請：用你的 Gmail 登入，看得到你負責的客戶';
+        text = '收到邀請：用你的 Gmail 登入';
         btn = '登入';
         syncAction = () => {
           dropJoin();
@@ -801,9 +806,9 @@ Store.ready.then(() => {
         };
       }
     } else if (st.sales && st.denied) {
-      text = st.error || '你現在不是業務員，請找管理員';
+      text = st.error || '你現在沒有登入權限，請找總部';
     } else if (st.sales && st.needLogin && !st.lastSyncAt && !st.running) {
-      text = '業務員：還沒登入';
+      text = '還沒登入';
       btn = '登入';
       syncAction = Sync.syncNow;
     } else if (!st.linked) {
@@ -861,7 +866,7 @@ Store.ready.then(() => {
   const hqChecked = new Map();
   const checkHq = url => (hqChecked.has(url) ? Promise.resolve(hqChecked.get(url))
     : Google.trusted(url).then(ok => { hqChecked.set(url, ok); return ok; }));
-  const NOT_HQ = '這個邀請連結不是我們的總部，請找管理員重新複製';
+  const NOT_HQ = '這個邀請連結不是我們的總部，請找總部重新複製';
   const dropJoin = () => { try { sessionStorage.removeItem(JOIN_KEY); } catch (_) {} };
   (() => {
     const params = new URLSearchParams(location.search);
@@ -871,7 +876,7 @@ Store.ready.then(() => {
     const rest = params.toString();
     history.replaceState(null, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`);
     if (!METER_URL.test(url)) {
-      toast('邀請連結不完整，請管理員重新複製', 'error');
+      toast('邀請連結不完整，請總部重新複製', 'error');
       return;
     }
     checkHq(url).then(ok => {
@@ -890,7 +895,7 @@ Store.ready.then(() => {
   function joinByPaste() {
     const url = inviteFrom($('join-link')?.value);
     if (!url) {
-      toast('邀請連結不完整，請管理員重新複製', 'error');
+      toast('邀請連結不完整，請總部重新複製', 'error');
       return;
     }
     if (!hqChecked.has(url)) return void checkHq(url).then(joinByPaste); // 還沒算好（貼完馬上按）：算好再接著做
@@ -919,7 +924,7 @@ Store.ready.then(() => {
     if (k === salesKey) return;
     salesKey = k;
     if (first) return; // 打開 App 時已經照存著的狀態畫好了
-    document.body.classList.toggle('sales', st.sales && !st.edit); // 改全部的畫面照管理員
+    document.body.classList.toggle('sales', st.sales && !st.edit); // 管理員的畫面照總部
     refreshAll();
     Lists.refresh();
     checkLists();
@@ -981,7 +986,7 @@ Store.ready.then(() => {
         if (url) window.open(url, '_blank', 'noopener');
         else toast('還沒有連結 Google 試算表');
       } else if (a.type === 'trash') {
-        // 改全部的看不到回收桶（舊的提醒還留著打開回收桶）
+        // 管理員看不到回收桶（舊的提醒還留著打開回收桶）
         if (Sync.isEditor()) {
           toast('回收桶只有總部看得到');
           return;

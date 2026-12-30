@@ -217,6 +217,9 @@ const Detail = (() => {
     const when = !t ? '還沒有回報' : days === null ? '—' : Records.reportWhen(t);
     const read = Number.isInteger(t?.bw) && t.date && Records.canAdd('readings')
       ? `<button type="button" class="detail-link" data-read="${U.esc(d.id)}"><small>抄表</small><span>帶入這次的日期和張數</span><span class="go" aria-hidden="true">›</span></button>` : '';
+    // 計數器歸零：記成一筆保養，補登也從這裡（只有管理員，見 records.js 的 resetForm）
+    const reset = Records.canReset()
+      ? `<button type="button" class="detail-link" data-reset="${U.esc(d.id)}"><small>計數器歸零</small><span>記下歸零前的張數，補登也在這裡</span><span class="go" aria-hidden="true">›</span></button>` : '';
     return `
       <div class="detail-card toner-card">
         <span class="uc-head"><b>最新回報</b><span class="${Records.reportTone(days)}">${U.esc(when)}</span></span>
@@ -225,6 +228,7 @@ const Detail = (() => {
         ${ReportCells.waste(t)}
         ${t?.ip ? `<p class="toner-ip">IP ${U.esc(t.ip)}</p>` : ''}
         ${read}
+        ${reset}
       </div>`;
   }
 
@@ -322,6 +326,9 @@ const Detail = (() => {
       if (link) Place.open(link.dataset.place);
       const read = e.target.closest('[data-read]');
       if (read && Store.get('devices', read.dataset.read)) readFromLatest(Store.get('devices', read.dataset.read));
+      const reset = e.target.closest('[data-reset]');
+      const machine = reset && Store.get('devices', reset.dataset.reset);
+      if (machine) Form.open('maintenance', null, ...Records.resetForm(machine));
       const confirm = e.target.closest('[data-confirm]');
       if (confirm && Store.get('devices', confirm.dataset.confirm)) readFromConfirm(Store.get('devices', confirm.dataset.confirm));
     },

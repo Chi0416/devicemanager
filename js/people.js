@@ -1,9 +1,9 @@
 // 人員頁（更多裡一格，電腦版在側欄）：每個人一張卡片，點了打開人員表單
-//   照名稱排；卡片：姓名、職稱部門、電話，勾了業務員有標籤（職稱已經寫業務員的不加，見 schema.js 的 card）
-//   上面篩選選單（在職／業務員／已離職，後面寫幾個人）、搜尋（姓名、員工編號、職稱、部門、電話、Email），選單在左、搜尋框在右
+//   照名稱排；卡片：姓名、職稱部門、電話，業務員、管理員有標籤（職稱已經寫一樣的不加，見 schema.js 的 card）
+//   上面篩選選單（在職／業務員／管理員／已離職，後面寫幾個人）、搜尋（姓名、員工編號、職稱、部門、電話、Email），選單在左、搜尋框在右
 //   電腦版（960px 以上）改成表格，一列一個人：姓名、員工編號、職稱部門、電話、Email、標籤（和 list.js 的 schema.table 一樣的樣子）
 function createPeople() {
-  const FILTERS = [['', '在職'], ['sales', '業務員'], ['off', '已離職']];
+  const FILTERS = [['', '在職'], ['sales', '業務員'], ['edit', '管理員'], ['off', '已離職']];
   const state = { keyword: '', filter: '', flashId: null };
 
   const el = document.createElement('section');
@@ -25,7 +25,8 @@ function createPeople() {
   const rows = () => Store.list('people').slice().sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-Hant', { numeric: true }));
   const here = r => Refs.active('people', r);
   const textOf = r => [r.name, r.code, r.jobTitle, r.dept, r.phone, r.email].map(v => v ?? '').join(' ').toLowerCase();
-  const inKind = (r, f) => (f === 'off' ? !here(r) : f === 'sales' ? here(r) && !!r.sales : here(r));
+  const inKind = (r, f) => (f === 'off' ? !here(r) : f === 'sales' || f === 'edit' ? here(r) && !!r[f] : here(r));
+  const tagHTML = t => (t ? `<span class="badge blue">${t}</span>` : '');
 
   function cardHTML(r) {
     const off = !here(r);
@@ -34,15 +35,15 @@ function createPeople() {
       <button type="button" class="card place-card${off ? ' off' : ''}${r.id === state.flashId ? ' flash' : ''}" data-id="${U.esc(r.id)}">
         <span class="card-top">
           <span class="card-title">${U.esc(r.name)}</span>
-          ${off ? '<span class="badge gray">已離職</span>' : SCHEMAS.people.card.salesTag(r) ? '<span class="badge blue">業務員</span>' : ''}
+          ${off ? '<span class="badge gray">已離職</span>' : tagHTML(SCHEMAS.people.card.tag(r))}
         </span>
         ${sub ? `<span class="card-sub">${U.esc(sub)}</span>` : ''}
         ${r.phone ? `<span class="card-sub">電話：${U.esc(r.phone)}</span>` : ''}
       </button>`;
   }
 
-  // 標籤：已離職、業務員（職稱已經寫業務員的不加）
-  const tagOf = r => (!here(r) ? '<span class="badge gray">已離職</span>' : SCHEMAS.people.card.salesTag(r) ? '<span class="badge blue">業務員</span>' : '');
+  // 標籤：已離職、管理員、業務員（職稱已經寫一樣的不加）
+  const tagOf = r => (!here(r) ? '<span class="badge gray">已離職</span>' : tagHTML(SCHEMAS.people.card.tag(r)));
   const cell = (v, cls = '') => `<td class="${[cls, !v && 'none'].filter(Boolean).join(' ')}"${cls === 'clip' && v ? ` title="${U.esc(v)}"` : ''}>${U.esc(v) || '—'}</td>`;
   const rowHTML = r => `
     <tr data-id="${U.esc(r.id)}" tabindex="0"${r.id === state.flashId ? ' class="flash"' : ''}>

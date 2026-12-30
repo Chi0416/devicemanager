@@ -880,6 +880,7 @@ dialog.sheet::backdrop { background: rgba(15, 23, 42, .4); }
   transition: transform .2s;
 }
 .switch-row input:checked { background: var(--accent-strong); }
+.switch-row input:disabled { opacity: .5; cursor: default; }
 .switch-row input:checked::before { transform: translateX(20px); }
 .switch-row input:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
 
@@ -941,6 +942,8 @@ dialog.sheet::backdrop { background: rgba(15, 23, 42, .4); }
 .member-info small { display: block; font-size: 12px; color: var(--muted); }
 .text-btn.danger { color: var(--danger); }
 .trash-btns { display: flex; flex-shrink: 0; }
+.log-line { display: block; font-size: 14px; overflow-wrap: anywhere; }
+.log-filter { position: static; }
 
 /* 設定的「清單」、一份清單裡的每一項（見 lists.js）：整列可以點 */
 .list-item {

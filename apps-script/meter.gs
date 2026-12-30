@@ -15,7 +15,8 @@
 //   客戶電腦上的抄表腳本（用 SNMP 問機器）每天把張數、碳粉 POST 到同一個網址，寫進「最新回報」，不算帳（見 doPost），要帶密語
 //     客戶在視窗按「提交計數器」的（manual）也寫進「待確認抄表」，背景自己回報的不寫
 //   業務員的 App 也 POST 到同一個網址拿資料（見 salesData_）、新增抄表和保養（見 salesAdd_）：帶 Google 登入的權杖，不用密語，只碰得到他負責的客戶
-//   勾了改全部的業務員：讀寫整份試算表都請這裡代做（見 sheetFor_），和管理員一樣
+//   管理員（人員的「改全部」欄有勾）：讀寫整份試算表都請這裡代做（見 sheetFor_）；登入權限只有總部能改（見 guardEdit_）
+//   誰改了什麼寫進「修改紀錄」分頁，只有總部看得到（見 addLog_）
 //   每天備份：整份試算表複製一份到雲端硬碟「設備管理 備份」資料夾（見 backup）
 
 const QUERY = 'subject:"Page Counter"';
@@ -338,7 +339,7 @@ function stamp_(ss, row = 3, key = 'meterReadAt') {
 //   install 設每天一次（大約半夜 3 點），把整份試算表複製到雲端硬碟「設備管理 備份」資料夾，檔名「設備管理 備份 2026-11-07 0300」
 //   留 BACKUP_DAYS 天，更舊的丟到垃圾桶；只動這個資料夾裡、名字是「試算表名稱 備份 」開頭的
 //   資料夾的 id 記在指令碼屬性；資料夾被刪掉、丟到垃圾桶時再建一個
-//   改全部的業務員碰不到備份（sheetFor_ 只代打這份試算表）
+//   管理員碰不到備份（sheetFor_ 只代打這份試算表）
 //   備份完的時間記在 _meta 分頁第 5 列（第 4 列是寄信用 Gmail），App 在「設定 → 資料備份」寫上次備份
 //   要找回資料：打開那天的備份，把要的列複製貼回這份試算表，App 同步後就回來
 const BACKUP_FOLDER = '設備管理 備份';
@@ -355,6 +356,7 @@ function backup() {
   const old = expired_(files, prefix, Date.now());
   old.forEach(f => f.setTrashed(true));
   stamp_(ss, 5, 'backupAt');
+  trimLog_(ss);
   return { removed: old.length };
 }
 
@@ -467,8 +469,8 @@ function salesData_(token) {
   const values = readTabs_(ss, SALES_TABS);
   const read = Date.now() - start - who;
   const person = salesPerson_(values['人員'], email, today_(ss));
-  if (!person) return { error: `${email} 不是業務員，請找管理員`, denied: true };
-  // 改全部的不用挑列：App 接著照管理員那樣讀整份（見 sheetFor_）
+  if (!person) return { error: `${email} 沒有登入權限，請找總部`, denied: true };
+  // 管理員不用挑列：App 接著照總部那樣讀整份（見 sheetFor_）
   const out = { ...person, email, admin: owner_(ss), values: person.edit ? {} : salesRows_(values, person) };
   return { ...out, read: { via: readVia_, ms: { who, read, total: Date.now() - start } } };
 }
@@ -489,18 +491,29 @@ function salesAdd_(token, items) {
   try {
     const values = readTabs_(ss, ['人員', '位置', '設備', '異動', '抄表', '保養']);
     const person = salesPerson_(values['人員'], email, today_(ss));
-    if (!person) return { error: `${email} 不是業務員，請找管理員`, denied: true };
+    if (!person) return { error: `${email} 沒有登入權限，請找總部`, denied: true };
     // 同一批裡同一個 id 送了兩次：只新增一次
     const added = new Set();
-    return { results: (Array.isArray(items) ? items : []).map(item => {
+    const log = [];
+    const results = (Array.isArray(items) ? items : []).map(item => {
       const plan = salesPlan_(values, person, item);
       if (plan.error) return plan;
-      if (plan.kind !== 'add') return reportSales_(ss, item.tab, plan);
+      const entry = { tab: item.tab, desc: desc_(item.tab, item.head, item.row), id: plan.id };
+      if (plan.kind !== 'add') {
+        const old = cellOf_(values[item.tab], plan.id, REPORT);
+        const done = reportSales_(ss, item.tab, plan);
+        if (done.ok && !same_(old, plan.report)) log.push({ ...entry, what: '修改', field: REPORT, old: text_('', old), now: plan.report });
+        return done;
+      }
       const key = `${item.tab}:${plan.id}`;
       if (added.has(key)) return { id: plan.id, ok: true };
       added.add(key);
-      return appendSales_(ss, item, plan);
-    }) };
+      const done = appendSales_(ss, item, plan);
+      if (done.ok) log.push({ ...entry, what: '新增' });
+      return done;
+    });
+    addLog_(ss, person.name, log);
+    return { results };
   } finally {
     lock.releaseLock();
   }
@@ -524,7 +537,7 @@ function salesPlan_(values, person, { tab, head, row } = {}) {
     if (!ids(salesRows_(values, person)[tab] || []).has(id)) return { id, error: '這一筆不在你負責的位置' };
     return { id, kind: 'report', report };
   }
-  if (!person.perms.includes(need)) return { id, error: `沒有「${need}」的權限，請找管理員` };
+  if (!person.perms.includes(need)) return { id, error: `沒有「${need}」的權限，請找總部` };
   const device = codeKey_(cells[at('設備')]);
   if (!device) return { id, error: '資料不完整' };
   if (!salesScope_(values, person).now.has(device)) return { id, error: '這台不在你負責的位置' };
@@ -576,20 +589,47 @@ function reportSales_(ss, tab, { id, report }) {
   return { id, ok: true };
 }
 
-// ---------- 改全部的業務員：代他讀寫總部的試算表 ----------
+// ---------- 管理員：代他讀寫總部的試算表 ----------
 //   { action: 'sheet', token, method: 'GET' 或 'POST', path: 接在試算表網址後面的（'?fields=…'、'/values:batchGet?…'、':batchUpdate'…）, body }
-//   App 只有 drive.file，打不開總部的試算表：這裡用總部的身分打試算表的 API，回 { json: Google 回的 }，App 照管理員同步那樣用
-//   每一次都先對人員：不是業務員了回 denied: true，取消改全部回 noEdit: true（App 換回業務員模式）
-//   只碰得到這份試算表：path 只收 App 同步用到的那幾種寫法
+//   App 只有 drive.file，打不開總部的試算表：這裡用總部的身分打試算表的 API，回 { json: Google 回的 }，App 照總部同步那樣用
+//   每一次都先對人員：不能登入了回 denied: true，取消管理員回 noEdit: true（App 換回業務員模式）
+//   只碰得到這份試算表：path 只收 App 同步用到的那幾種寫法；登入權限、修改紀錄碰不到（見 guardEdit_）
+//   寫入時一次一個人：檢查完到寫好之間，人員的列不會被別人移動
 const SHEET_PATH = /^(\?[^/]*|\/values:batch(Get|Update|Clear)(\?[^/]*)?|:batchUpdate|\/values\/[^/?]+:append\?[^/]*)$/;
 function sheetFor_(token, method, path, body) {
   const email = whoIs_(token);
   if (!email) return { error: '登入已過期，請重新登入', login: true };
   const ss = SpreadsheetApp.getActive();
-  const person = salesPerson_(readTabs_(ss, ['人員'])['人員'], email, today_(ss));
-  if (!person) return { error: `${email} 不是業務員，請找管理員`, denied: true };
-  if (!person.edit) return { error: '沒有勾「改全部」', noEdit: true };
-  if (!sheetPathOk_(path)) return { error: '總部的程式不接受這個動作' };
+  const post = method === 'POST';
+  const lock = post ? LockService.getScriptLock() : null;
+  if (lock) lock.waitLock(30000);
+  try {
+    const people = readTabs_(ss, ['人員'])['人員'];
+    const person = salesPerson_(people, email, today_(ss));
+    if (!person) return { error: `${email} 沒有登入權限，請找總部`, denied: true };
+    if (!person.edit) return { error: '沒有勾「管理員」', noEdit: true };
+    const tab = ss.getSheetByName('人員');
+    const ok = guardEdit_(method, path, body, people, tab ? tab.getSheetId() : null);
+    if (ok.error) return { error: ok.error };
+    if (ok.skip) return { json: { replies: [] } };
+    // 改之前的樣子：記修改紀錄用，讀不到就不記，不擋寫入
+    let log = [];
+    if (post) {
+      try {
+        const need = logRanges_(ok.path, ok.body);
+        const old = need.length ? sheetCall_(ss, 'GET', `/values:batchGet?${need.map(x => `ranges=${encodeURIComponent(x)}`).join('&')}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`) : null;
+        if (old && old.json) log = editLog_(ok.path, ok.body, need, old.json.valueRanges || []);
+      } catch (_) { /* 不記 */ }
+    }
+    const done = sheetCall_(ss, method, ok.path, ok.body);
+    if (done.json) addLog_(ss, person.name, log);
+    return done;
+  } finally {
+    if (lock) lock.releaseLock();
+  }
+}
+
+function sheetCall_(ss, method, path, body) {
   const post = method === 'POST';
   const res = UrlFetchApp.fetch(`https://sheets.googleapis.com/v4/spreadsheets/${ss.getId()}${path}`, {
     method: post ? 'post' : 'get',
@@ -607,7 +647,290 @@ function sheetFor_(token, method, path, body) {
 
 const sheetPathOk_ = path => typeof path === 'string' && SHEET_PATH.test(path) && !/\.\.|%2e|%2f|\\/i.test(path);
 
-// 分頁的標題列；缺了這幾欄就補在最後面（管理員的 App 同步時也會補，誰先補都一樣）
+// 管理員送來的動作可不可以做：{ error } 或 { path, body }（要做的，拿掉不能改的）或 { skip: true }（沒有剩下要做的）
+//   只看資料，不碰試算表；people 是人員分頁現在的 [標題列, ...列]，peopleId 是人員分頁的 sheetId
+//   不能改的：人員的登入權限（ACCESS）、可以登入的人的 Email、離職日（換信箱等於換人登入）：寫進來的換回現在的值；可以登入的人不能刪
+//     不整個退回：一次同步會帶很多筆，擋掉一格不能讓其他的都送不出去
+//   修改紀錄不能讀、不能寫；_meta 只能寫格式版本；值一律照原樣存（RAW），不能寫公式（公式讀得到別的分頁）
+//   body 重新組過：多帶的選項（例如要 Google 回傳整份試算表）不會送出去
+const ACCESS = ['業務員', '權限', '看全部', '改全部'];
+const LOGIN = ['Email', '離職日'];
+const INFO_PATH = '?fields=spreadsheetUrl,sheets.properties(sheetId,title,gridProperties.rowCount)';
+const NOT_OK = '總部的程式不接受這個動作';
+const PEOPLE_MOVED = '人員剛改過，請再同步一次';
+const REQUESTS = ['addSheet', 'repeatCell', 'setDataValidation', 'addProtectedRange', 'deleteDimension'];
+function guardEdit_(method, path, body, people, peopleId) {
+  const no = { error: NOT_OK };
+  if (!sheetPathOk_(path)) return no;
+  const hidden = t => t.normalize('NFKC').trim() === LOG;
+  const list = v => (Array.isArray(v) ? v : []);
+  if (method !== 'POST') {
+    if (path === INFO_PATH) return { path };
+    const m = path.match(/^\/values:batchGet\?(.*)$/);
+    if (!m) return no;
+    const ok = m[1].split('&').every(p => {
+      const [k, v = ''] = p.split('=');
+      if (k === 'valueRenderOption' || k === 'dateTimeRenderOption') return /^[A-Z_]+$/.test(v) && v !== 'FORMULA';
+      const at = k === 'ranges' ? range_(decode_(v)) : null;
+      return !!at && !hidden(at.tab);
+    });
+    return ok ? { path } : no;
+  }
+  const b = body || {};
+  if (path === '/values:batchUpdate') {
+    const data = list(b.data).map(d => ({ range: d.range, at: range_(d.range), values: list(d.values).map(list) }));
+    if (b.valueInputOption !== 'RAW' || list(b.data).some(d => d.majorDimension && d.majorDimension !== 'ROWS')) return no;
+    if (!data.length || data.some(d => !d.at || !d.at.row || hidden(d.at.tab))) return no;
+    if (data.some(d => d.at.tab === '_meta' && !(d.at.row === 1 && d.at.col === 0 && d.values.length === 1 && d.values[0][0] === 'version'))) return no;
+    const error = lockPeople_(people, data.filter(d => d.at.tab === '人員'));
+    if (error) return { error };
+    return { path, body: { valueInputOption: 'RAW', data: data.map(d => ({ range: d.range, values: d.values })) } };
+  }
+  if (path === '/values:batchClear') {
+    const ranges = list(b.ranges);
+    const at = ranges.map(range_);
+    if (!ranges.length || at.some(x => !x || hidden(x.tab) || x.tab === '_meta')) return no;
+    // 人員：只能清資料下面的空白格（補勾選欄時用）
+    if (at.some(x => x.tab === '人員' && (people || []).slice(Math.max(x.row, 1) - 1).some(r => r.some(v => v !== false && String(v ?? '').trim())))) return no;
+    return { path, body: { ranges } };
+  }
+  if (path === ':batchUpdate') {
+    const rows = (people || []).slice();
+    const requests = [];
+    for (const q of list(b.requests)) {
+      const kinds = Object.keys(q || {});
+      if (kinds.length !== 1 || !REQUESTS.includes(kinds[0])) return no;
+      const x = q[kinds[0]] || {};
+      if (kinds[0] === 'addSheet' && hidden(String((x.properties || {}).title || ''))) return no;
+      if (kinds[0] === 'repeatCell' && !/^userEnteredFormat(\.[A-Za-z.]+)?$/.test(String(x.fields || ''))) return no;
+      if (kinds[0] === 'deleteDimension') {
+        const { sheetId, dimension, startIndex, endIndex } = x.range || {};
+        if (dimension !== 'ROWS' || !Number.isInteger(sheetId) || !Number.isInteger(startIndex) || startIndex < 1 || !Number.isInteger(endIndex) || endIndex <= startIndex) return no;
+        if (sheetId === peopleId) {
+          if (rows.slice(startIndex, endIndex).some(r => canLogin_((people || [])[0], r))) continue;
+          rows.splice(startIndex, endIndex - startIndex);
+        }
+      }
+      requests.push(q);
+    }
+    return requests.length ? { path, body: { requests } } : { skip: true };
+  }
+  const m = path.match(/^\/values\/([^/?]+):append\?valueInputOption=RAW&insertDataOption=INSERT_ROWS$/);
+  const at = m && range_(decode_(m[1]));
+  if (!at || at.row !== 1 || at.col !== 0 || hidden(at.tab) || at.tab === '_meta') return no;
+  const values = list(b.values).map(list);
+  // 新增的人：登入權限空白，等總部開
+  if (at.tab === '人員') values.forEach(r => (people[0] || []).forEach((h, c) => { if (ACCESS.includes(label_(h)) && c < r.length) r[c] = lockedValue_('', r[c]); }));
+  return { path, body: { values } };
+}
+
+const label_ = h => String(h ?? '').trim();
+const decode_ = v => { try { return decodeURIComponent(v); } catch (_) { return ''; } };
+const canLogin_ = (head, row) => ['業務員', '改全部'].some(h => yes_((row || [])[(head || []).map(label_).indexOf(h)]));
+// 換回現在的值；勾選欄本來空白、送來沒勾的照送來的
+const lockedValue_ = (now, sent) => (same_(now, sent) ? sent : now ?? '');
+
+// 'title'!A5、'title'!K5:K、'title' → { tab, row（從 1）, col（從 0） }；沒寫格子的從 A1；看不懂的是 null
+function range_(r) {
+  const m = String(r ?? '').match(/^'((?:[^']|'')+)'(?:!([A-Z]{1,3})([1-9]\d*)(?::[A-Z]{1,3}\d*)?)?$/);
+  if (!m) return null;
+  const col = m[2] ? m[2].split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : 0;
+  return { tab: m[1].replace(/''/g, "'"), row: m[3] ? Number(m[3]) : 1, col };
+}
+
+// 寫進人員的格子（data：[{ at, values }]，直接改 values）：不能改的換回現在的值；整批都不能寫時回原因
+//   標題：不能把別欄改成登入權限的標題，登入權限的標題不能改；整列的 id 和現在那一列不一樣（列移動過）就請他再同步
+function lockPeople_(people, data) {
+  const head = ((people || [])[0] || []).map(label_);
+  const guarded = [...ACCESS, ...LOGIN];
+  for (const { at, values } of data) {
+    for (let i = 0; i < values.length; i++) {
+      const row = at.row + i;
+      const cells = values[i];
+      const now = (people || [])[row - 1] || [];
+      const idAt = head.indexOf('id') - at.col;
+      // 只寫 id 那一格的是 App 補 id
+      if (row > 1 && idAt >= 0 && idAt < cells.length && (cells.length > 1 || canLogin_(head, now)) && label_(cells[idAt]) !== label_(now[idAt + at.col]) && now.some(v => v !== false && label_(v)) && label_(now[idAt + at.col])) return PEOPLE_MOVED;
+      const login = canLogin_(head, now);
+      for (let j = 0; j < cells.length; j++) {
+        const c = at.col + j;
+        if (cells[j] === null || cells[j] === undefined) continue;
+        if (row === 1) {
+          if (label_(cells[j]) === (head[c] || '')) continue;
+          if (guarded.includes(label_(cells[j]))) return '人員分頁少了欄位，請總部先同步一次';
+          if (guarded.includes(head[c]) || head[c] === 'id') cells[j] = head[c];
+        } else if (ACCESS.includes(head[c]) || (login && LOGIN.includes(head[c]))) cells[j] = lockedValue_(now[c], cells[j]);
+      }
+    }
+  }
+  return '';
+}
+
+// ---------- 修改紀錄 ----------
+//   「修改紀錄」分頁：誰、什麼時候、改了哪一筆的哪一欄，改之前、改之後；App 的「設定 → 修改紀錄」讀它，只有總部打得開
+//   管理員、業務員送來的在這裡記（自己的 App 碰不到這個分頁）；總部在 App 改的由 App 記（見 sync.js）；直接在試算表改的由 onEdit 記，寫「試算表」
+//   值照試算表上的寫（位置、設備是編號，App 顯示時換成名稱）；刪除的看回收桶；一次很多筆時合成一列
+//   每天備份時清掉超過 LOG_DAYS 天的
+const LOG = '修改紀錄';
+const LOG_HEAD = ['時間', '誰', '動作', '表', '哪一筆', '欄位', '改之前', '改之後', '資料id'];
+const LOG_FORMATS = LOG_HEAD.reduce((o, h) => ({ ...o, [h]: '@' }), {});
+const LOG_DAYS = 365;
+const LOG_MANY = 300; // 一次超過這麼多列就合起來寫
+const NO_LOG = [LOG, '_meta', '回收桶', '合約修改紀錄', LATEST, CONFIRM];
+
+// 兩格的值一樣：空白、沒勾算一樣；勾選照 yes_ 看
+const same_ = (a, b) => (typeof a === 'boolean' || typeof b === 'boolean' ? yes_(a) === yes_(b) : label_(a) === label_(b));
+
+// 寫進修改紀錄的字：勾選寫「是」，日期（標題有「日」、數字像日期序號）寫 2026/12/30
+function text_(head, v) {
+  if (typeof v === 'boolean') return v ? '是' : '';
+  if (typeof v === 'number' && /日/.test(head) && v > 20000 && v < 80000) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 864e5);
+    return `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
+  }
+  return label_(v);
+}
+
+// 哪一筆：App 找得到那一筆時會自己寫名稱，這裡寫的是找不到（刪掉了）時看的
+const DESC = { 設備: ['機型', '名稱'], 異動: ['設備', '日期', '類型'], 抄表: ['設備', '抄表日期'], 保養: ['設備', '日期', '項目'], 翻新: ['設備', '翻新日期'], 選配件: ['設備', '名稱'] };
+function desc_(tab, head, row) {
+  const at = h => text_(h, (row || [])[(head || []).map(label_).indexOf(h)]);
+  const own = (DESC[tab] || ['名稱', '姓名']).map(at).filter(Boolean);
+  if (own.length) return own.join(' ');
+  return (head || []).map(label_).filter(h => h && h !== 'id' && typeof (row || [])[(head || []).map(label_).indexOf(h)] !== 'boolean').map(at).filter(Boolean).slice(0, 3).join(' ');
+}
+
+function cellOf_(values, id, head) {
+  const h = ((values || [])[0] || []).map(label_);
+  const row = (values || []).slice(1).find(r => label_(r[h.indexOf('id')]) === id);
+  return row ? row[h.indexOf(head)] : '';
+}
+
+// 這次會寫到哪幾列：每個分頁讀標題列、最上到最下那一列（兩個範圍一組）
+function writes_(path, body) {
+  if (path !== '/values:batchUpdate') return [];
+  // 從標題列開始一次寫好幾列的是補建的分頁，不是誰改的
+  return body.data.map(d => ({ ...range_(d.range), values: d.values })).filter(w => !NO_LOG.includes(w.tab) && !(w.row === 1 && w.values.length > 1));
+}
+const appendTab_ = path => { const m = path.match(/^\/values\/([^/?]+):append/); return m ? range_(decode_(m[1])).tab : ''; };
+function logRanges_(path, body) {
+  const q = t => `'${t.replace(/'/g, "''")}'`;
+  const added = appendTab_(path);
+  if (added) return NO_LOG.includes(added) ? [] : [`${q(added)}!1:1`, `${q(added)}!1:1`];
+  const span = {};
+  writes_(path, body).filter(w => w.row > 1).forEach(w => {
+    const s = span[w.tab] = span[w.tab] || [w.row, w.row];
+    s[0] = Math.min(s[0], w.row);
+    s[1] = Math.max(s[1], w.row + w.values.length - 1);
+  });
+  return Object.keys(span).flatMap(t => [`${q(t)}!1:1`, `${q(t)}!${span[t][0]}:${span[t][1]}`]);
+}
+
+// 和改之前的比：[{ what: '新增' 或 '修改', tab, desc, field, old, now, id }]；need、got 是 logRanges_ 的範圍和讀回來的
+//   id 欄、這次才補上的欄（標題還不在試算表上）不算
+function editLog_(path, body, need, got) {
+  const before = {};
+  for (let i = 0; i < need.length; i += 2) {
+    const m = need[i + 1].match(/^'((?:[^']|'')+)'!(\d+):/);
+    before[m[1].replace(/''/g, "'")] = { head: (((got[i] || {}).values || [])[0] || []).map(label_), from: Number(m[2]), rows: (got[i + 1] || {}).values || [] };
+  }
+  const added = appendTab_(path);
+  if (added) {
+    const { head } = before[added] || { head: [] };
+    return head.length ? body.values.map(r => ({ what: '新增', tab: added, desc: desc_(added, head, r), id: label_(r[head.indexOf('id')]) })) : [];
+  }
+  return writes_(path, body).filter(w => w.row > 1 && before[w.tab]).flatMap(w => {
+    const { head, from, rows } = before[w.tab];
+    return w.values.flatMap((cells, i) => {
+      const old = rows[w.row + i - from] || [];
+      const all = head.map((h, c) => { const v = cells[c - w.col]; return v === undefined || v === null ? old[c] : v; });
+      const base = { tab: w.tab, desc: desc_(w.tab, head, all), id: label_(all[head.indexOf('id')]) };
+      if (!old.some(v => v !== false && label_(v))) return cells.some(v => v !== false && label_(v)) ? [{ ...base, what: '新增' }] : [];
+      return cells.flatMap((v, j) => {
+        const h = head[w.col + j];
+        if (v === null || v === undefined || !h || h === 'id' || same_(old[w.col + j], v)) return [];
+        return [{ ...base, what: '修改', field: h, old: text_(h, old[w.col + j]), now: text_(h, v) }];
+      });
+    });
+  });
+}
+
+// 記不進去不擋（資料已經寫好了）
+function addLog_(ss, who, entries) {
+  if (!entries.length) return;
+  try {
+    const at = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy/MM/dd HH:mm');
+    const { sheet, col, width } = tab_(ss, LOG, LOG_HEAD, LOG_FORMATS);
+    const rows = logRows_(at, who, entries).map(r => {
+      const out = new Array(width).fill('');
+      r.forEach((v, i) => { out[col[i]] = v; });
+      return out;
+    });
+    const last = sheet.getLastRow();
+    const more = last + rows.length - sheet.getMaxRows();
+    if (more > 0) sheet.insertRowsAfter(sheet.getMaxRows(), more);
+    const range = sheet.getRange(last + 1, 1, rows.length, width);
+    range.setNumberFormat('@');
+    range.setValues(rows);
+  } catch (err) {
+    console.warn(`修改紀錄沒有記到：${err.message || err}`);
+  }
+}
+
+// 一列一欄；太多時一張表、一種動作一列，寫幾筆
+function logRows_(at, who, entries) {
+  if (entries.length <= LOG_MANY) return entries.map(e => [at, who, e.what, e.tab, e.desc || '', e.field || '', e.old || '', e.now || '', e.id || '']);
+  const sum = {};
+  entries.forEach(e => {
+    const k = `${e.what}\n${e.tab}`;
+    (sum[k] = sum[k] || new Set()).add(e.id || e.desc);
+  });
+  return Object.keys(sum).map(k => [at, who, ...k.split('\n'), `共 ${sum[k].size} 筆`, '', '', '', '']);
+}
+
+// 超過 LOG_DAYS 天的清掉（舊的在上面）
+function trimLog_(ss) {
+  const sheet = ss.getSheetByName(LOG);
+  if (!sheet || sheet.getLastRow() < 2) return;
+  const cut = Utilities.formatDate(new Date(Date.now() - LOG_DAYS * 864e5), ss.getSpreadsheetTimeZone(), 'yyyy/MM/dd HH:mm');
+  const n = oldRows_(sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues(), cut);
+  if (!n) return;
+  if (n >= sheet.getMaxRows() - 1) sheet.insertRowsAfter(sheet.getMaxRows(), 1); // 不能把標題下面的列全部刪光
+  sheet.deleteRows(2, n);
+}
+function oldRows_(rows, cut) {
+  const i = rows.findIndex(r => !(label_(r[0]) < cut));
+  return i < 0 ? rows.length : i;
+}
+
+// 有人直接在試算表裡改（Google 自動叫的，不用設定；App、程式寫入的不會叫）：Google 不一定說是誰，寫「試算表」
+//   一次改一格的有改之前；貼上、清掉好幾格的 Google 只給改之後的，一列記一筆
+function onEdit(e) {
+  try {
+    const range = e.range;
+    const sheet = range.getSheet();
+    const tab = sheet.getName();
+    if (NO_LOG.includes(tab) || range.getLastRow() < 2) return;
+    const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(label_);
+    const from = Math.max(2, range.getRow());
+    const n = Math.min(range.getLastRow(), Math.max(sheet.getLastRow(), from)) - from + 1;
+    if (n < 1) return;
+    const tz = sheet.getParent().getSpreadsheetTimeZone();
+    const rows = sheet.getRange(from, 1, n, head.length).getValues().map(r => r.map(v => cell_(v, tz)));
+    const one = range.getNumRows() === 1 && range.getNumColumns() === 1;
+    const num = (h, v) => (/日/.test(h) && v && !isNaN(v) ? Number(v) : v); // 日期的舊值給的是文字的序號
+    const cols = head.map((h, c) => ({ h, c })).filter(x => x.h && x.h !== 'id' && x.c >= range.getColumn() - 1 && x.c < range.getLastColumn());
+    if (!cols.length) return;
+    addLog_(sheet.getParent(), '試算表', rows.map(r => ({
+      what: '修改', tab, desc: desc_(tab, head, r), id: label_(r[head.indexOf('id')]),
+      field: cols.map(x => x.h).join('、'),
+      old: one ? text_(cols[0].h, /^(true|false)$/i.test(e.oldValue) ? yes_(e.oldValue) : num(cols[0].h, e.oldValue)) : '（一次改好幾格，看不到）',
+      now: cols.map(x => text_(x.h, r[x.c])).join('、'),
+    })));
+  } catch (_) { /* 記不到就算了，不影響他改 */ }
+}
+
+// 分頁的標題列；缺了這幾欄就補在最後面（總部的 App 同步時也會補，誰先補都一樣）
 function ensureCols_(sheet, names) {
   const cols = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
   names.filter(n => !cols.includes(n)).forEach(n => {
@@ -709,15 +1032,15 @@ function cell_(v, tz) {
 const yes_ = v => v === true || /^(是|true|v|✓|✔|y|yes|1)$/i.test(String(v ?? '').trim());
 const codeKey_ = v => String(v ?? '').trim().toUpperCase();
 
-// 人員：Email 一樣（不分大小寫）、勾了業務員、沒填離職日或還沒到那天
-//   回傳 { name: 姓名, perms: 權限（['記抄表', '記保養']）, all: 勾了看全部, edit: 勾了改全部 }；不是業務員時回傳 null；today 是今天的序號
+// 人員：Email 一樣（不分大小寫）、勾了業務員或管理員（「改全部」欄）、沒填離職日或還沒到那天
+//   回傳 { name: 姓名, perms: 權限（['記抄表', '記保養']）, all: 勾了看全部, edit: 勾了改全部 }；不能登入時回傳 null；today 是今天的序號
 function salesPerson_(rows, email, today) {
   if (!rows || !rows.length) return null;
   const col = h => rows[0].indexOf(h);
   const mail = String(email).trim().toLowerCase();
   const left = v => typeof v === 'number' && Math.floor(v) <= Math.floor(today);
   const hit = rows.slice(1).find(r => String(r[col('Email')] ?? '').trim().toLowerCase() === mail
-    && yes_(r[col('業務員')]) && !left(r[col('離職日')]) && String(r[col('姓名')] ?? '').trim());
+    && (yes_(r[col('業務員')]) || yes_(r[col('改全部')])) && !left(r[col('離職日')]) && String(r[col('姓名')] ?? '').trim());
   if (!hit) return null;
   const perms = String(hit[col('權限')] ?? '').split(/[、,，;；\n]+/).map(x => x.trim()).filter(Boolean);
   return { name: String(hit[col('姓名')]).trim(), perms, all: yes_(hit[col('看全部')]), edit: yes_(hit[col('改全部')]) };

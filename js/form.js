@@ -73,7 +73,8 @@ const Form = (() => {
   //   在設備詳情裡新增紀錄時，設備先帶好（「儲存，再新增一筆」也照樣帶）
   // message：打開時寫在最上面的一行（安裝、撤機後接著抄表時說要填什麼）
   // fixed：帶好不能改的欄位（從設備詳情新增紀錄：記的就是這台，要記別台就退出去）
-  function open(tableKey, id, preset = {}, { message = '', stress = '', fixed = [] } = {}) {
+  // once：沒有「儲存，再新增一筆」（計數器歸零一次一筆）
+  function open(tableKey, id, preset = {}, { message = '', stress = '', fixed = [], once = false } = {}) {
     const sales = typeof Sync !== 'undefined' && Sync.isSales();
     if (sales && (id ? !Sync.salesSee(tableKey) : !Sync.salesCan(tableKey))) return;
     const schema = SCHEMAS[tableKey];
@@ -95,7 +96,7 @@ const Form = (() => {
     saveBtn.hidden = readOnly;
     resetDelete();
     delBtn.hidden = !id || ctx.view;
-    anotherBtn.hidden = !!id || !!schema.once;
+    anotherBtn.hidden = !!id || !!schema.once || once;
     const extra = schema.copy || schema.action;
     copyBtn.hidden = copyNote.hidden = !(id && (schema.copy || schema.action?.show(rec)));
     if (extra) {
@@ -160,13 +161,18 @@ const Form = (() => {
     return inp;
   }
 
+  // 只有總部能改的欄位（schema 的 hqOnly）：管理員打開時只顯示
+  const HQ_ONLY = '只有總部能改';
+  const hqLocked = (f, rec) => !!f.hqOnly && onlyHq() && f.hqOnly(rec);
+
   // 勾選：整列是開關，說明寫在開關左邊
   function flagWrap(f, inp) {
     const wrap = document.createElement('div');
     wrap.className = 'field full flag-field';
+    const hint = inp.disabled ? HQ_ONLY : f.hint;
     const label = document.createElement('label');
     label.className = 'switch-row';
-    label.innerHTML = `<span class="switch-text"><b>${U.esc(f.label)}</b>${f.hint ? `<small>${U.esc(f.hint)}</small>` : ''}</span>`;
+    label.innerHTML = `<span class="switch-text"><b>${U.esc(f.formLabel || f.label)}</b>${hint ? `<small>${U.esc(hint)}</small>` : ''}</span>`;
     label.appendChild(inp);
     const err = document.createElement('div');
     err.className = 'err';
@@ -182,7 +188,7 @@ const Form = (() => {
     combos = fields.map(() => null);
     manys = fields.map(() => null);
     autos = fields.map(() => null);
-    locked = fields.map(f => ctx.fixed.includes(f.key) || !!(rec && ((ctx.view && f.key !== 'report') || (f.lock && f.lock(rec)))));
+    locked = fields.map(f => ctx.fixed.includes(f.key) || !!(rec && ((ctx.view && f.key !== 'report') || (f.lock && f.lock(rec)))) || hqLocked(f, rec));
     heads = [];
     inputs = fields.map((f, i) => {
       // 一段的小標題（schema 的 section），佔滿整列
@@ -196,6 +202,7 @@ const Form = (() => {
       const inp = makeInput(f, i === fields.length - 1);
       inp.id = `fld-${f.key}`;
       if (f.type === 'flag') {
+        inp.disabled = hqLocked(f, rec);
         fieldsEl.appendChild(flagWrap(f, inp));
         return inp;
       }
@@ -253,7 +260,7 @@ const Form = (() => {
           wrap.appendChild(chipBoxes[i]);
         }
       }
-      const hintText = locked[i] ? (rec && f.lock ? f.lock(rec) : '') : typeof f.hint === 'function' ? f.hint(rec) : f.hint;
+      const hintText = hqLocked(f, rec) ? HQ_ONLY : locked[i] ? (rec && f.lock ? f.lock(rec) : '') : typeof f.hint === 'function' ? f.hint(rec) : f.hint;
       if (hintText) {
         const hint = document.createElement('div');
         hint.className = 'hint';
@@ -861,7 +868,7 @@ const Form = (() => {
     const rec = Store.get(ctx.tableKey, ctx.id);
     const tg = ctx.schema.target;
     // 清單裡有人在用的不能刪；target 有 cascade 的那幾張表不擋，連同處理（設備：紀錄一起刪；位置：合約一起刪，見 refs.js）
-    const block = tg ? Refs.removeBlock(ctx.tableKey, rec) : '';
+    const block = ctx.schema.removeBlock?.(rec) || (tg ? Refs.removeBlock(ctx.tableKey, rec) : '');
     if (block) {
       showDeleteNote(block);
       return;

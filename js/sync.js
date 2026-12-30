@@ -34,9 +34,9 @@ const Sync = (() => {
   // 試算表上有幾筆資料（預先放的類別不算：只有那幾筆時，當作雲端還沒有資料）
   const countRecords = d => TABLES.reduce((n, t) => n + (d[t] || []).filter(r => !String(r.id).startsWith('seed-')).length, 0);
 
-  // ---------- 連結狀態：{ email, spreadsheetId, url, lastSyncAt, meterUrl, meterReadAt, senderMail, backupAt, toner, toConfirm } ----------
+  // ---------- 連結狀態：{ email, spreadsheetId, url, lastSyncAt, meterUrl, meterReadAt, senderMail, backupAt, toner, toConfirm, logs: 還沒寫進試算表的修改紀錄 } ----------
   //   業務員：{ sales: true, hq: 總部試算表上的程式的網址, email, name: 人員表上的姓名, perms: 權限, all: 看全部, admin: 總部的帳號,
-  //           denied: 不是業務員了, heads: { 抄表, 保養 } 總部試算表的標題列（新增時照它排）, lastSyncAt, toner }
+  //           denied: 不能登入了, heads: { 抄表, 保養 } 總部試算表的標題列（新增時照它排）, lastSyncAt, toner }
   //   meterUrl：自動抄表的讀信網址，存在試算表的 _meta 分頁，同步時讀回來（其他裝置貼的也看得到）
   //   senderMail：機器寄信用的 Gmail（機器設定那頁填的），和讀信網址一樣存在 _meta
   //   meterReadAt：試算表上的程式上次看完信箱的時間（程式寫在 _meta，同步時讀回來；同步前叫它讀信時也直接回傳）
@@ -108,7 +108,7 @@ const Sync = (() => {
   }
 
   const emit = () => hooks.onStatus(state());
-  // 改全部的業務員（人員勾了改全部）：和管理員一樣看全部、改全部，讀寫總部的試算表都請總部的程式代做（見 sheetApi）
+  // 管理員（人員勾了管理員，試算表的「改全部」欄）：和總部一樣看全部、改全部，讀寫總部的試算表都請總部的程式代做（見 sheetApi）
   const isEditor = () => !!cloud?.sales && !!cloud.edit;
   const isSales = () => !!cloud?.sales && !cloud.edit;
   const salesAll = () => isSales() && !!cloud.all;
@@ -118,13 +118,13 @@ const Sync = (() => {
   // 業務員打開一筆抄表、保養：只能寫「業務員回報」（不用新增的權限）
   const salesSee = t => !!cloud?.sales && !cloud.denied && !!SALES_ADD[t];
   const salesItems = snap => snap.items.filter(i => SALES_ADD[i.table] && !i.del && Store.get(i.table, i.id));
-  const OLD_SCRIPT = '總部試算表上的程式是舊版，請找管理員更新';
+  const OLD_SCRIPT = '總部試算表上的程式是舊版，請找總部更新';
   const SALES_MAIL_GAP = 10 * 60000; // 業務員自動更新時，這麼久內讀過信就不再叫總部讀
   const salesMailDue = () => !cloud?.meterReadAt || Date.now() - Date.parse(cloud.meterReadAt) > SALES_MAIL_GAP;
 
   // 試算表的 API：path 接在試算表網址後面（'?fields=…'、'/values:batchGet?…'、':batchUpdate'…）
-  //   改全部的業務員打不開總部的試算表（drive.file 只認自己建的）：請總部的程式用總部的身分代做（見 apps-script/meter.gs 的 sheetFor_），id 不用
-  //   不是業務員了、取消改全部：丟出 not_editor，run 換回業務員模式
+  //   管理員打不開總部的試算表（drive.file 只認自己建的）：請總部的程式用總部的身分代做（見 apps-script/meter.gs 的 sheetFor_），id 不用
+  //   不能登入了、取消管理員：丟出 not_editor，run 換回業務員模式
   async function sheetApi(id, path, { method = 'GET', body } = {}) {
     if (!isEditor()) return api(`${Google.SHEETS}/${id}${path}`, { method, body });
     const r = await Google.script(cloud.hq, { action: 'sheet', method, path, body });
@@ -141,7 +141,7 @@ const Sync = (() => {
     return r.files?.[0]?.id || null;
   }
 
-  // 試算表的網址和各分頁的 id；在垃圾桶裡或找不到時回傳 null（改全部的看不到雲端硬碟，不看垃圾桶）
+  // 試算表的網址和各分頁的 id；在垃圾桶裡或找不到時回傳 null（管理員看不到雲端硬碟，不看垃圾桶）
   async function info(id) {
     try {
       const f = isEditor() ? {} : await api(`${Google.DRIVE}/files/${id}?fields=trashed`);
@@ -154,6 +154,74 @@ const Sync = (() => {
       if (e.code === 'not_found') return null;
       throw e;
     }
+  }
+
+  // ---------- 修改紀錄（「修改紀錄」分頁，見 log.js、apps-script/meter.gs 的 addLog_） ----------
+  //   這裡只記總部在 App 改的；管理員、業務員送來的由總部的程式記，直接在試算表改的由程式的 onEdit 記
+  //   資料寫好了才記；沒記成功的（斷線）留在 cloud.logs，下次同步再補
+  //   值寫試算表上的樣子（位置、設備是編號，顯示時才換成名稱），和程式記的一樣
+  const LOG = '修改紀錄';
+  const LOG_HEAD = ['時間', '誰', '動作', '表', '哪一筆', '欄位', '改之前', '改之後', '資料id'];
+  const LOG_MANY = 300; // 一次超過這麼多列就合起來寫
+  const NO_LOG = ['trash', 'contractLog'];
+  const logText = (f, v) => (f.type === 'flag' ? (v ? '是' : '') : f.type === 'date' ? U.fmtDate(v) || '' : f.type === 'month' ? U.fmtMonth(v) || '' : String(v ?? '').trim());
+
+  // 一筆改之前、改之後（before 沒有時是新增）→ 紀錄的列；試算表上還沒有的欄（before 沒有這個欄位）不算
+  function logRows(t, before, after) {
+    const row = (what, field = '', old = '', now = '') =>
+      [U.fmtDateTime(new Date().toISOString()), '總部', what, titleOf(t), describe(t, after).slice(titleOf(t).length + 1), field, old, now, after.id];
+    if (!before) return [row('新增')];
+    return SCHEMAS[t].fields.filter(f => f.key in before && logText(f, before[f.key]) !== logText(f, after[f.key]))
+      .map(f => row('修改', f.label, logText(f, before[f.key]), logText(f, after[f.key])));
+  }
+
+  // 太多時一張表、一種動作一列，寫幾筆
+  function foldLog(rows) {
+    if (rows.length <= LOG_MANY) return rows;
+    const sum = new Map();
+    rows.forEach(r => {
+      const k = `${r[2]}\n${r[3]}`;
+      if (!sum.has(k)) sum.set(k, { r, ids: new Set() });
+      sum.get(k).ids.add(r[8]);
+    });
+    return [...sum.values()].map(({ r, ids }) => [...r.slice(0, 4), `共 ${ids.size} 筆`, '', '', '', '']);
+  }
+
+  async function writeLog(meta, rows) {
+    const all = [...(cloud.logs || []), ...foldLog(rows)];
+    if (!all.length) return;
+    cloud.logs = all.slice(-1000);
+    saveCloud();
+    try {
+      if (meta.sheetIds[LOG] === undefined) {
+        const r = await api(`${Google.SHEETS}/${meta.id}:batchUpdate`, {
+          method: 'POST',
+          body: { requests: [{ addSheet: { properties: { title: LOG, gridProperties: { frozenRowCount: 1 } } } }] },
+        });
+        meta.sheetIds[LOG] = r.replies[0].addSheet.properties.sheetId;
+        await api(`${Google.SHEETS}/${meta.id}/values:batchUpdate`, {
+          method: 'POST',
+          body: { valueInputOption: 'RAW', data: [{ range: a1(LOG, 'A1'), values: [LOG_HEAD] }] },
+        });
+      }
+      await api(`${Google.SHEETS}/${meta.id}/values/${enc(a1(LOG, 'A1'))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+        method: 'POST',
+        body: { values: all },
+      });
+      delete cloud.logs;
+    } catch (_) { /* 資料已經寫好了，不算同步失敗；下次再補 */ }
+  }
+
+  // 整個分頁讀回來（舊到新）：[{ at, who, what, table, desc, field, old, now, id }]；還沒有這個分頁時是空的
+  async function readLog() {
+    if (!cloud || cloud.sales) return [];
+    const meta = cloud.spreadsheetId ? await info(cloud.spreadsheetId) : null;
+    if (!meta || meta.sheetIds[LOG] === undefined) return [];
+    const r = await api(`${Google.SHEETS}/${meta.id}/values:batchGet?ranges=${enc(a1(LOG))}`);
+    const [head = [], ...rows] = r.valueRanges[0].values || [];
+    const at = LOG_HEAD.map(h => head.indexOf(h));
+    const keys = ['at', 'who', 'what', 'table', 'desc', 'field', 'old', 'now', 'id'];
+    return rows.map(x => Object.fromEntries(keys.map((k, i) => [k, String(x[at[i]] ?? '')]))).filter(x => x.at);
   }
 
   // 清空每個分頁後寫入全部資料（建立試算表、匯入資料後用）
@@ -220,7 +288,7 @@ const Sync = (() => {
   }
 
   // 找到這次要同步的試算表（每次都重新確認：分頁可能被刪、試算表可能被丟到垃圾桶）
-  //   改全部的：總部的程式只碰總部那份，不用找
+  //   管理員：總部的程式只碰總部那份，不用找
   async function locate() {
     let meta = cloud.spreadsheetId || isEditor() ? await info(cloud.spreadsheetId || '') : null;
     if (!meta && !isEditor()) {
@@ -264,7 +332,7 @@ const Sync = (() => {
   //   別台在 App 裡刪的已經在試算表的回收桶裡（見 trash.js）：跟著刪，不再放一份、不問
   //   在試算表裡刪的：放進回收桶（一次同步的同一組）；一次少了很多筆（可能是不小心選取一大片刪掉）時先問要跟著刪除，還是保留並寫回試算表
   //   選保留時，這幾筆標成待同步並加進這次的快照，接下來和其他修改一起寫回去
-  //   改全部的看不到回收桶：提醒不寫「可以到回收桶還原」，點了也不打開
+  //   管理員看不到回收桶：提醒不寫「可以到回收桶還原」，點了也不打開
   //   回收桶本身少了的（別台還原、清掉的）直接跟著拿掉，不問、不提醒
   function keepOrDelete(parsed, skip, snap) {
     const pending = new Set(snap.items.map(i => `${i.table}:${i.id}`));
@@ -466,11 +534,15 @@ const Sync = (() => {
     empty.forEach(t => writes.push({ range: a1(titleOf(t), 'A1'), values: all[titleOf(t)] }));
     const handled = t => done.includes(t) && !empty.includes(t);
 
+    // 試算表上原本的樣子（parsed.data 合併時沒有動到）；分頁是空的時整張寫回去，不算誰改的
+    const was = Object.fromEntries(TABLES.map(t => [t, new Map(parsed.data[t].map(r => [r.id, r]))]));
+    const logs = [];
     const overwritten = new Set(); // 這次用這台裝置的版本整列寫回的列
     const put = (t, rec) => {
       const title = titleOf(t);
       const row = parsed.rowOf[title]?.[rec.id];
       const values = Sheet.encodeRow(t, rec, parsed.headers[title]);
+      if (!isEditor() && !NO_LOG.includes(t)) logs.push(...logRows(t, was[t].get(rec.id), rec));
       if (row) {
         writes.push({ range: a1(title, `A${row}`), values: [values] });
         overwritten.add(`${title}:${row}`);
@@ -559,6 +631,7 @@ const Sync = (() => {
     if (formats.length) {
       await sheetApi(meta.id, ':batchUpdate', { method: 'POST', body: { requests: formats } });
     }
+    if (!isEditor()) await writeLog(meta, logs);
     // 每張表都讀得到、改好了，才記成新的格式版本
     if (parsed.version < Sheet.VERSION && TABLES.every(t => done.includes(t))) {
       await sheetApi(meta.id, '/values:batchUpdate', {
@@ -616,17 +689,17 @@ const Sync = (() => {
         await pushSales(Store.pendingSnapshot());
         await pullSales(manual);
         if (mailing && (await mailing).at) saveCloud();
-        // 剛勾了改全部（見 pullSales）：接著照管理員那樣同步，拿整份
+        // 剛勾了管理員（見 pullSales）：接著照總部那樣同步，拿整份
         if (!isEditor()) return;
       } else if (isEditor()) {
-        // 改全部的：和業務員一樣叫總部讀信（10 分鐘內讀過就不讀）；讀信的問題是總部要處理的，不提示，只寫讀到幾筆
+        // 管理員：和業務員一樣叫總部讀信（10 分鐘內讀過就不讀）；讀信的問題是總部要處理的，不提示，只寫讀到幾筆
         const r = mail && (manual || salesMailDue()) ? await readMail(cloud.hq) : null;
         mailed = r?.at && !r.noSender ? r : null;
       } else if (mail && cloud.meterUrl) mailed = await readMail();
       const snap = Store.pendingSnapshot();
       let meta = await locate();
-      // 改全部的：總部的試算表打不開時不能重建（那是總部的）
-      if (!meta && isEditor()) throw new Error('總部的試算表打不開，請找管理員');
+      // 管理員：總部的試算表打不開時不能重建（那是總部的）
+      if (!meta && isEditor()) throw new Error('總部的試算表打不開，請找總部');
       if (!meta) {
         // 試算表被刪掉或丟進垃圾桶：不小心的話重建；想重新開始的話取消連結
         const rebuild = confirm(`雲端的「${NAME}」試算表找不到了，可能被刪除或丟進垃圾桶。\n\n`
@@ -646,8 +719,9 @@ const Sync = (() => {
         cloud.url = meta.url;
         hooks.toast('已用這台裝置的資料重新建立試算表');
         hooks.notify({ title: '已重新建立試算表', body: '雲端的試算表不見了，已用這台裝置的資料重新建立一份。' });
-      } else if (snap.full && !isEditor()) { // 改全部的不能整份蓋掉總部的（也看不到匯入）
+      } else if (snap.full && !isEditor()) { // 管理員不能整份蓋掉總部的（也看不到匯入）
         await writeAll(meta.id, Store.exportPayload());
+        await writeLog(meta, [[U.fmtDateTime(new Date().toISOString()), '總部', '匯入', '全部', '整份換成匯入的檔案', '', '', '', '']]);
         Store.clearPending(snap);
         problems = [];
         incomplete = [];
@@ -663,7 +737,7 @@ const Sync = (() => {
       else if (manual && mailed && !mailed.at) hooks.toast('已同步，但試算表上的程式是舊版：重貼程式、存檔，再到「管理部署作業」換新版本', 'error');
       else if (manual) hooks.toast(mailText(mailed) ? `已同步（${mailText(mailed)}）` : '已同步');
     } catch (e) {
-      // 改全部的被取消了（或不是業務員了）：換回業務員模式，下面馬上照業務員那樣再更新一次（沒送出的修改只送抄表、保養，見 pushSales）
+      // 管理員被取消了（或不能登入了）：換回業務員模式，下面馬上照業務員那樣再更新一次（沒送出的修改只送抄表、保養，見 pushSales）
       if (e.code === 'not_editor') {
         cloud.edit = false;
         saveCloud();
@@ -716,7 +790,7 @@ const Sync = (() => {
     Store.clearPending(snap);
   }
 
-  // 拿資料：以總部的為主、疊上還沒送出的；不是業務員了（取消勾選、填了離職日）：清掉這台的資料，請他找管理員
+  // 拿資料：以總部的為主、疊上還沒送出的；不能登入了（取消勾選、填了離職日）：清掉這台的資料，請他找管理員
   //   總部的程式是舊版時，不認得「拿資料」，當成抄表程式回「密語不對」
   async function pullSales(manual) {
     const first = !cloud.lastSyncAt;
@@ -730,7 +804,7 @@ const Sync = (() => {
       return;
     }
     if (r.error) throw new Error(/密語/.test(r.error) ? OLD_SCRIPT : r.error);
-    // 勾了改全部：這台只有他負責的那部分，清掉，run 接著照管理員那樣同步、拿整份（要送的在 pushSales 已經送了）
+    // 勾了管理員：這台只有他負責的那部分，清掉，run 接著照總部那樣同步、拿整份（要送的在 pushSales 已經送了）
     if (r.edit) {
       Store.loadRemote({});
       Object.assign(cloud, { denied: false, edit: true, name: r.name, email: r.email, perms: r.perms || [], all: !!r.all, admin: r.admin, heads: {} });
@@ -1033,5 +1107,5 @@ const Sync = (() => {
     emit();
   }
 
-  return { init, state, isSales, isEditor, salesAll, salesCan, salesSee, startLink, join, leave, syncNow, loginByRedirect, logout, setMeterUrl, setSenderMail, describe };
+  return { init, state, isSales, isEditor, salesAll, salesCan, salesSee, startLink, join, leave, syncNow, loginByRedirect, logout, setMeterUrl, setSenderMail, describe, readLog };
 })();

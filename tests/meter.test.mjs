@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const ctx = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../apps-script/meter.gs', import.meta.url), 'utf8'), ctx, { filename: 'meter.gs' });
-const { salesPerson_, salesRows_, salesScope_, salesPlan_, reportText_, senders_, senderOf_, resultText_, valuesOf_, readTabs_, tab_, writeLatest_, sheetPathOk_ } = vm.runInContext('({ salesPerson_, salesRows_, salesScope_, salesPlan_, reportText_, senders_, senderOf_, resultText_, valuesOf_, readTabs_, tab_, writeLatest_, sheetPathOk_ })', ctx);
+const { salesPerson_, salesRows_, salesScope_, salesPlan_, reportText_, senders_, senderOf_, resultText_, valuesOf_, readTabs_, tab_, writeLatest_, sheetPathOk_, guardEdit_, editLog_, logRanges_, logRows_, oldRows_, text_, addLog_ } = vm.runInContext('({ salesPerson_, salesRows_, salesScope_, salesPlan_, reportText_, senders_, senderOf_, resultText_, valuesOf_, readTabs_, tab_, writeLatest_, sheetPathOk_, guardEdit_, editLog_, logRanges_, logRows_, oldRows_, text_, addLog_ })', ctx);
 const plain = v => JSON.parse(JSON.stringify(v));
 
 const PEOPLE = [
@@ -18,9 +18,10 @@ const PEOPLE = [
   ['未來', '', '', '', '', 'f@gmail.com', 'v', '記抄表、記保養', true, '', 300, '', 'p4', true],
 ];
 
-test('業務員是誰：Email 一樣（不分大小寫）、勾了業務員、還沒離職；帶權限、看全部、改全部；不是的回 null', () => {
+test('業務員是誰：Email 一樣（不分大小寫）、勾了業務員或管理員、還沒離職；帶權限、看全部、改全部；不是的回 null', () => {
   assert.deepEqual(plain(salesPerson_(PEOPLE, 'a@gmail.com', 200)), { name: '阿明', perms: ['記抄表'], all: false, edit: false });
-  assert.equal(salesPerson_(PEOPLE, 'x@gmail.com', 200), null); // 沒勾業務員（勾了改全部也不算）
+  assert.equal(salesPerson_(PEOPLE, 'x@gmail.com', 200).edit, true); // 只勾管理員也可以登入
+  assert.equal(salesPerson_(PEOPLE.map(r => r.slice(0, 13)), 'x@gmail.com', 200), null); // 都沒勾
   assert.equal(salesPerson_(PEOPLE, 'w@gmail.com', 200), null); // 離職日過了
   assert.equal(salesPerson_(PEOPLE, 'w@gmail.com', 100), null); // 離職那天就不行
   // 手打的 v 也算勾了；離職日還沒到；勾了看全部、改全部
@@ -155,7 +156,7 @@ test('業務員送來的抄表、保養：新的要有權限、這台現在在�
   const amin = { name: '阿明', perms: ['記抄表'], all: false };
   assert.deepEqual(plain(salesPlan_(VALUES, amin, item('抄表', '26-0001'))), { id: 'n1', kind: 'add', by: '阿明', report: '' });
   assert.equal(salesPlan_(VALUES, amin, item('抄表', '26-0002')).error, '這台不在你負責的位置'); // 以前放過、已經搬走的不能新增
-  assert.equal(salesPlan_(VALUES, amin, item('保養', '26-0001')).error, '沒有「記保養」的權限，請找管理員');
+  assert.equal(salesPlan_(VALUES, amin, item('保養', '26-0001')).error, '沒有「記保養」的權限，請找總部');
   assert.equal(salesPlan_(VALUES, amin, item('異動', '26-0001')).error, '業務員只能新增抄表、保養');
   assert.equal(salesPlan_(VALUES, amin, item('抄表', '26-0001', '')).error, '資料不完整');
   assert.equal(salesPlan_(VALUES, amin, {}).error, '業務員只能新增抄表、保養');
@@ -464,4 +465,92 @@ test('每天備份：複製整份試算表到備份資料夾（沒有就建一�
   } finally {
     ['SpreadsheetApp', 'PropertiesService', 'DriveApp', 'Utilities'].forEach(k => delete ctx[k]);
   }
+});
+
+test('管理員送來的動作：修改紀錄讀不到、寫不到；公式、改標題、別種動作都不收；人員分頁的登入權限換回現在的值', () => {
+  const guard = (method, path, body) => plain(guardEdit_(method, path, body, PEOPLE, 7));
+  const enc = encodeURIComponent;
+  const no = { error: '總部的程式不接受這個動作' };
+  const put = (range, values, opt = 'RAW') => guard('POST', '/values:batchUpdate', { valueInputOption: opt, data: [{ range, values }] });
+  // 讀
+  assert.ok(guard('GET', `/values:batchGet?ranges=${enc("'抄表'")}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`).path);
+  assert.ok(guard('GET', '?fields=spreadsheetUrl,sheets.properties(sheetId,title,gridProperties.rowCount)').path);
+  [`/values:batchGet?ranges=${enc("'修改紀錄'")}`, `/values:batchGet?ranges=${enc('修改紀錄')}`, `/values:batchGet?ranges=${enc("'抄表'")}&r%61nges=${enc("'修改紀錄'")}`,
+    '?fields=sheets.data', '?includeGridData=true'].forEach(p => assert.deepEqual(guard('GET', p), no, p));
+  // 寫
+  assert.deepEqual(put("'修改紀錄'!A2", [['x']]), no);
+  assert.deepEqual(put("'抄表'!A2", [['=1']], 'USER_ENTERED'), no);
+  assert.deepEqual(put("'_meta'!A4", [['senderMail', 'x@gmail.com']]), no);
+  assert.ok(put("'_meta'!A1", [['version', 1]]).body);
+  [{ deleteSheet: { sheetId: 7 } }, { updateCells: {} }, { repeatCell: { fields: '*' } }, { repeatCell: { fields: 'userEnteredFormat,userEnteredValue' } },
+    { deleteDimension: { range: { sheetId: 7, dimension: 'COLUMNS', startIndex: 1, endIndex: 2 } } },
+    { deleteDimension: { range: { sheetId: 7, dimension: 'ROWS', endIndex: 2 } } }].forEach(q => assert.deepEqual(guard('POST', ':batchUpdate', { requests: [q] }), no));
+  assert.deepEqual(guard('POST', '/values:batchClear', { ranges: ["'人員'"] }), no);
+  assert.ok(guard('POST', '/values:batchClear', { ranges: ["'人員'!G6:G"] }).body);
+  // 多帶的選項不送出去
+  assert.deepEqual(Object.keys(guard('POST', ':batchUpdate', { requests: [{ addSheet: {} }], includeSpreadsheetInResponse: true }).body), ['requests']);
+  // 標題：別欄不能改成登入權限的標題，登入權限的標題改不掉
+  assert.match(put("'人員'!L1", [['改全部']]).error, /總部先同步/);
+  assert.deepEqual(put("'人員'!G1", [['停用']]).body.data[0].values, [['業務員']]);
+  // 一格一格寫也擋；沒有登入權限的人 Email 可以改（這裡小華是管理員，改不到）
+  assert.deepEqual(put("'人員'!N2", [[true]]).body.data[0].values, [[false]]);
+  assert.deepEqual(put("'人員'!F3", [['evil@gmail.com']]).body.data[0].values, [['x@gmail.com']]);
+  assert.deepEqual(put("'人員'!N50", [[true]]).body.data[0].values, [['']]);
+  // 整列的 id 對不上：列移動過
+  assert.match(put("'人員'!A2", [PEOPLE[2]]).error, /再同步一次/);
+  // 可以登入的人不能刪，同一批的其他列照刪；沒有剩下的就不送
+  const del = (a, b, sheetId = 7) => ({ deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: a, endIndex: b } } });
+  assert.deepEqual(guard('POST', ':batchUpdate', { requests: [del(1, 2), del(1, 2, 8)] }).body.requests, [del(1, 2, 8)]);
+  assert.deepEqual(guard('POST', ':batchUpdate', { requests: [del(1, 2)] }), { skip: true });
+});
+
+test('修改紀錄：和改之前的比，只記真的改了的欄；日期、勾選寫看得懂的；太多時合起來寫；一年前的清掉', () => {
+  const head = ['名稱', '倉庫', '安裝日期', 'id'];
+  const body = { data: [{ range: "'位置'!A5", values: [['大華 2F', false, 46000, 'l1']] }, { range: "'位置'!A7", values: [['新的', '', '', 'l9']] }, { range: "'回收桶'!A2", values: [['x']] }] };
+  const need = plain(logRanges_('/values:batchUpdate', body));
+  assert.deepEqual(need, ["'位置'!1:1", "'位置'!5:7"]);
+  const got = [{ values: [head] }, { values: [['大華', '', 45999, 'l1']] }];
+  assert.deepEqual(plain(editLog_('/values:batchUpdate', body, need, got)), [
+    { tab: '位置', desc: '大華 2F', id: 'l1', what: '修改', field: '名稱', old: '大華', now: '大華 2F' },
+    { tab: '位置', desc: '大華 2F', id: 'l1', what: '修改', field: '安裝日期', old: '2025/12/08', now: '2025/12/09' },
+    { tab: '位置', desc: '新的', id: 'l9', what: '新增' },
+  ]);
+  assert.equal(text_('倉庫', true), '是');
+  assert.equal(text_('抄表日', 15), '15');
+  const many = Array.from({ length: 301 }, (_, i) => ({ what: '修改', tab: '設備', id: `d${i % 200}` }));
+  assert.deepEqual(plain(logRows_('t', '阿芳', many)), [['t', '阿芳', '修改', '設備', '共 200 筆', '', '', '', '']]);
+  assert.equal(oldRows_([['2025/01/01 08:00'], ['2025/06/01 08:00'], ['2026/01/01 08:00']], '2025/12/30 03:00'), 2);
+  assert.equal(oldRows_([['2025/01/01 08:00']], '2025/12/30 03:00'), 1);
+});
+
+test('直接在試算表裡改的：改一格寫改之前後，貼上好幾格的一列記一筆；修改紀錄、標題列不記', () => {
+  const head = ['名稱', '電話', '安裝日期', 'id'];
+  const data = { 位置: [head, ['大華', '0912', 46000, 'l1'], ['長榮', '02', '', 'l2']] };
+  const logged = [];
+  const sheetOf = name => ({
+    getName: () => name, getParent: () => ss, getLastRow: () => data[name].length, getLastColumn: () => data[name][0].length, getMaxRows: () => 100,
+    getRange: (r, c, n = 1, w = 1) => ({
+      getValues: () => data[name].slice(r - 1, r - 1 + n).map(x => x.slice(c - 1, c - 1 + w)),
+      setNumberFormat() {},
+      setValues: v => logged.push(...plain(v)),
+    }),
+  });
+  data['修改紀錄'] = [['時間', '誰', '動作', '表', '哪一筆', '欄位', '改之前', '改之後', '資料id']];
+  const ss = { getSheetByName: sheetOf, getSpreadsheetTimeZone: () => 'Asia/Taipei' };
+  ctx.Utilities = { formatDate: () => 'T' };
+  const onEdit = vm.runInContext('onEdit', ctx);
+  const edit = (name, r, c, n, w, oldValue) => onEdit({ oldValue, range: {
+    getSheet: () => sheetOf(name), getRow: () => r, getColumn: () => c, getLastRow: () => r + n - 1, getLastColumn: () => c + w - 1, getNumRows: () => n, getNumColumns: () => w,
+  } });
+  edit('位置', 2, 2, 1, 1, '0900');
+  edit('位置', 2, 3, 1, 1, '45999');
+  edit('位置', 2, 1, 2, 2);
+  edit('位置', 1, 1, 1, 1, 'x');
+  edit('修改紀錄', 2, 1, 1, 1, 'x');
+  assert.deepEqual(logged, [
+    ['T', '試算表', '修改', '位置', '大華', '電話', '0900', '0912', 'l1'],
+    ['T', '試算表', '修改', '位置', '大華', '安裝日期', '2025/12/08', '2025/12/09', 'l1'],
+    ['T', '試算表', '修改', '位置', '大華', '名稱、電話', '（一次改好幾格，看不到）', '大華、0912', 'l1'],
+    ['T', '試算表', '修改', '位置', '長榮', '名稱、電話', '（一次改好幾格，看不到）', '長榮、02', 'l2'],
+  ]);
 });

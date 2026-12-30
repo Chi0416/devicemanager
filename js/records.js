@@ -7,6 +7,7 @@
 //   異動帶的狀態：撤機先帶庫存、安裝先帶出租中，存了最新一筆時設備的狀態跟著改
 //   目前的合約：合約綁位置；一個位置目前的合約是包含它的合約裡已經開始、開始日最新的那一份，機器目前的合約是它所在位置的
 //   抄表用量：這次減上一次；保養填的張數一起排
+//   計數器歸零：記成一筆保養，張數填歸零前最後的；之後的張數都加上它再相減，畫面上照寫機器上的張數（見 resetLines）
 //   每台設備的紀錄、異動、張數一次整理好（cached），資料沒改就直接用；抄表列表每張卡片都要找，一張一張從頭找太慢
 const Records = (() => {
   const TABLES = ['moves', 'contracts', 'readings', 'maintenance', 'refurbs', 'parts'];
@@ -14,6 +15,7 @@ const Records = (() => {
   const DEVICE_TABLES = TABLES.filter(t => SCHEMAS[t].fields.some(f => f.key === 'device'));
   const WORKS = ['maintenance']; // 保養也可以填張數
   const COUNTS = [['bw', '黑白'], ['color', '彩色']];
+  const RESET_ITEM = '計數器歸零'; // 保養的項目名稱，不在保養項目清單裡（不是耗材）
   const CONTRACT_SOON = 30; // 目前的合約這麼多天內到期時標色
   const CONTRACT_OUT = 14; // 紙本合約拿走這麼多天還沒簽回時提醒
   const key = v => Refs.norm(v);
@@ -30,7 +32,9 @@ const Records = (() => {
   // 張數的紀錄（抄表、有填張數的保養）：依日期；同一天照張數由少到多（張數只會變多）
   //   自動抄表一天寄好幾封時，同一次同步補上的 id 先後是亂的，不能照新增的先後排；張數一樣才照 id
   const meterTotal = r => (isNum(r.bw) ? r.bw : 0) + (isNum(r.color) ? r.color : 0);
-  const byMeter = (a, b) => cmp(String(a.date ?? ''), String(b.date ?? '')) || (meterTotal(a) - meterTotal(b)) || cmp(String(a.id), String(b.id));
+  //   那天歸零過的先分歸零前、歸零後（見 segment），歸零那一筆排在歸零前的最後
+  const byMeter = (a, b) => cmp(String(a.date ?? ''), String(b.date ?? '')) || bySegment(a, b) || (meterTotal(a) - meterTotal(b)) || cmp(String(a.id), String(b.id));
+  const bySegment = (a, b) => (resetLines().size ? segment(a) - segment(b) || isReset(a) - isReset(b) : 0);
 
   // ---------- 一次整理好的資料：Store 的版本號沒變就直接用，改了資料下次用到時才重新整理 ----------
   //   拿到的陣列不能改（要排序的先複製一份）
@@ -68,6 +72,82 @@ const Records = (() => {
   const meterLines = () => cached('meter', () => groupBy([...Store.list('readings'), ...WORKS.flatMap(t => Store.list(t))
     .filter(r => COUNTS.some(([k]) => isNum(r[k])))], 'device', byMeter));
   const readingLines = () => cached('readings', () => groupBy(Store.list('readings'), 'device', byMeter));
+
+  // ---------- 計數器歸零：歸零後的張數接著歸零前的算 ----------
+  //   每台的歸零，由舊到新：Map(設備 → [{ id, date, known, at, shift }])
+  //   known：歸零那天以前最後知道的張數（從上一次歸零之後算）；at：歸零前的張數，沒填的用最後知道的
+  //   shift：這次歸零後的張數要加多少（歸零好幾次的加在一起）
+  const isReset = r => key(r.item) === key(RESET_ITEM);
+  const NO_SHIFT = { bw: 0, color: 0 };
+  const resetLines = () => cached('resets', () => {
+    const lines = groupBy(Store.list('maintenance').filter(isReset), 'device', byDate('date'));
+    lines.forEach((recs, dk) => {
+      const rows = [...rowsOf('readings', dk), ...rowsOf('maintenance', dk)].filter(r => !isReset(r));
+      // 日期最新的那天最多的張數；沒有時 null
+      const lastOf = (list, k) => list.filter(r => isNum(r[k]))
+        .reduce((m, r) => (!m || (cmp(String(r.date), String(m.date)) || r[k] - m[k]) > 0 ? r : m), null)?.[k] ?? null;
+      const eachCount = fn => Object.fromEntries(COUNTS.map(([k]) => [k, fn(k)]));
+      const out = [];
+      recs.forEach(rec => {
+        const prev = out.at(-1);
+        const here = prev ? rows.filter(r => afterReset(r, prev)) : rows;
+        const z = { id: rec.id, date: String(rec.date ?? '') };
+        z.known = eachCount(k => lastOf(here.filter(r => String(r.date ?? '') < z.date), k));
+        z.at = eachCount(k => (isNum(rec[k]) ? rec[k] : lastOf(here.filter(r => !afterReset(r, z)), k)));
+        z.shift = eachCount(k => (prev?.shift[k] || 0) + (z.at[k] || 0));
+        out.push(z);
+      });
+      lines.set(dk, out);
+    });
+    return lines;
+  });
+  // 這一筆在這次歸零之後嗎：照日期；同一天照輸入的先後（id 前段是新增的時間，還沒存的當最後）
+  //   例外：比歸零前已經知道的張數還少，一定是歸零後的（同一天補登歸零時）
+  //   機器自己回報的（auto）沒有輸入的先後，只看張數
+  function afterReset(r, z) {
+    const date = String(r.date ?? '');
+    if (date !== z.date) return date > z.date;
+    const less = (limit) => COUNTS.some(([k]) => isNum(r[k]) && isNum(limit[k]) && r[k] < limit[k]);
+    if (r.auto) return less({ bw: z.known.bw ?? z.at.bw, color: z.known.color ?? z.at.color });
+    return (!isReset(r) && less(z.known)) || !r.id || String(r.id) > String(z.id);
+  }
+  // 這一筆之前歸零過幾次
+  function segment(r) {
+    const line = resetLines().get(key(r.device)) || NONE;
+    let n = 0;
+    while (n < line.length && afterReset(r, line[n])) n++;
+    return n;
+  }
+  // 累計的張數：有歸零過的加上歸零前的；沒歸零過的就是原本的張數
+  function shiftOf(r) {
+    const n = segment(r);
+    return n ? resetLines().get(key(r.device))[n - 1].shift : NO_SHIFT;
+  }
+  const total = (r, k) => r[k] + shiftOf(r)[k];
+  function totals(r) {
+    const shift = shiftOf(r);
+    return shift === NO_SHIFT ? r : { ...r, ...Object.fromEntries(COUNTS.filter(([k]) => isNum(r[k])).map(([k]) => [k, r[k] + shift[k]])) };
+  }
+  // 張數換成累計的 meterLines（耗材、推算某一天的張數用；只能拿來相減，不能寫在畫面上）
+  const totalLines = () => cached('totals', () => (resetLines().size
+    ? new Map([...meterLines()].map(([dk, line]) => [dk, resetLines().has(dk) ? line.map(totals) : line])) : meterLines()));
+  // 從 prev 到 rec 印了幾張：中間歸零過的，歸零前、歸零後加起來
+  //   換了位置、搬進來以前（含當天）就歸零的，從歸零後的 0 算：搬走、裝機都沒抄表時，原本客戶的不能算到新客戶
+  //   spentParts：一段一段的張數，由舊到新，最後一段是最近一次歸零之後的；沒歸零過的只有一段
+  function spentParts(prev, rec, k) {
+    const from = segment(prev);
+    const to = segment(rec);
+    if (from >= to) return [total(rec, k) - total(prev, k)];
+    const resets = resetLines().get(key(rec.device)).slice(from, to);
+    if (key(locationAt(prev.device, prev.date)) !== key(locationAt(rec.device, rec.date))) {
+      const arrive = arriveDate(rec);
+      const n = resets.filter(z => z.date <= arrive).length;
+      if (n) return [...resets.slice(n).map(z => z.at[k] || 0), rec[k]];
+    }
+    return [(resets[0].at[k] || 0) - prev[k], ...resets.slice(1).map(z => z.at[k] || 0), rec[k]];
+  }
+  const spent = (prev, rec, k) => spentParts(prev, rec, k).reduce((n, x) => n + x, 0);
+
   // 現在放在每個位置的設備：Map(位置編號 → [設備])
   const devicesAt = () => cached('devicesAt', () => groupBy(Store.list('devices'), 'location'));
 
@@ -288,8 +368,9 @@ const Records = (() => {
   // 卡片最下面的備註（只寫第一行）
   const noteLine = v => (firstLine(v) ? { text: firstLine(v), warn: false } : null);
   // 抄表、保養卡片最下面一行：有業務員回報時寫回報（橘字）；不然寫備註第一行，業務員輸入的後面寫是誰
+  //   使用量跨過計數器歸零的，前面寫「歸零前 3,000＋歸零後 4,000」（見 splitText）
   const workLine = r => (firstLine(r.report) ? { text: `回報：${firstLine(r.report)}`, warn: true }
-    : noteLine([firstLine(r.note), String(r.by ?? '').trim() && `${String(r.by).trim()} 輸入`].filter(Boolean).join('・')));
+    : noteLine([splitText(r), firstLine(r.note), String(r.by ?? '').trim() && `${String(r.by).trim()} 輸入`].filter(Boolean).join('・')));
 
   // ---------- 位置歷程 ----------
   const hasMoves = code => of('moves', code).length > 0;
@@ -787,8 +868,28 @@ const Records = (() => {
   const usage = rec => COUNTS.filter(([k]) => isNum(rec[k])).map(([k, label]) => {
     const prev = billPrev(rec, k);
     const last = previous(rec, k);
-    return { k, label, prev, diff: prev ? rec[k] - prev[k] : null, less: last && rec[k] < last[k] ? last : null };
+    return { k, label, prev, diff: prev ? spent(prev, rec, k) : null, less: last && total(rec, k) < total(last, k) ? last : null };
   });
+
+  // 使用量跨過計數器歸零的，寫出兩段：「歸零前 3,000＋歸零後 4,000」；黑白、彩色都有時前面寫是哪一種；沒跨過的是空字串
+  //   歸零好幾次的，最後一次以前的都算歸零前；保養跟上次換同一項比，推算的寫「約」；歸零那一筆寫張數是歸零前的
+  function splitText(r) {
+    if (!resetLines().get(key(r.device))) return '';
+    if (isReset(r)) return '張數是歸零前的';
+    const parts = [];
+    if (r.item === undefined) {
+      if (readingKind(r)) return '';
+      usage(r).filter(x => x.prev && !x.less).forEach(x => {
+        const list = spentParts(x.prev, r, x.k);
+        if (list.length > 1) parts.push({ label: x.label, before: list.slice(0, -1).reduce((n, v) => n + v, 0), after: list.at(-1) });
+      });
+    } else {
+      const was = workStart(r, consumeContext())?.at;
+      COUNTS.filter(([k]) => isNum(r[k]) && isNum(was?.[k]) && was[k] < shiftOf(r)[k])
+        .forEach(([k, label]) => parts.push({ label, before: shiftOf(r)[k] - was[k], after: r[k], approx: was.approx }));
+    }
+    return parts.map(p => `${parts.length > 1 ? `${p.label} ` : ''}歸零前 ${p.approx ? '約 ' : ''}${fmt(p.before)}＋歸零後 ${fmt(p.after)}`).join('・');
+  }
 
   // 使用量寫成一行（詳情的抄表那一列）；比上一次少時提醒
   function usageNote(rec) {
@@ -907,30 +1008,96 @@ const Records = (() => {
   //   values 是表單目前填的內容（張數是打的字），values.id 是正在編輯的那一筆
   //   抄表：上次、使用量跟卡片一樣照算帳的上一次（見 billPrev）；比上次少照有記張數的任何一筆（保養填的也算）
   //   use 為 false 時只寫有記張數的上一筆，不寫使用量（保養：卡片的使用量是上次換同一項到這次，項目下面寫了）
-  // 業務員新增時張數比這台上一次少：存不了（換主機板張數不會歸零，少了就是打錯）；管理員照 countNote 只提醒
+  // 業務員新增時張數比這台上一次少：存不了（少了就是打錯；歸零過的要先由管理員登記計數器歸零，之後跟歸零後的比）；管理員照 countNote 只提醒
+  //   計數器歸零：填的是歸零前最後的張數，不能比之前知道的少；黑白一定要有（沒有舊資料可以帶時自己填）
+  function resetCheck(values, k) {
+    const v = U.parseNum(String(values[k] ?? ''));
+    if (v === null) return k === 'bw' && values.device && values.date ? '填歸零前最後的張數' : '';
+    if (v < 0) return '張數不能是負的';
+    const last = lastBefore(values, k);
+    return last && v < last.value ? `比歸零前最後知道的（${fmt(last.value)}，${shortDate(last.date)} ${last.source}）少` : '';
+  }
+  // 計數器歸零只有管理員能登記
+  const itemCheck = values => (isReset(values) && salesMode() ? '計數器歸零請找管理員登記' : '');
+
+  // 歸零前最後知道的張數（帶進歸零的表單）：{ value, date, source } 或 null
+  //   抄表、保養填的、最新回報，日期最新的那個（同一天用回報的，和 counterNow 一樣）；上一次歸零以前的不算
+  //   同一天已經存了歸零後的（比之前的還少）不算；回報的比抄表的少也不用（可能已經歸零了）
+  function lastBefore(values, k) {
+    const date = String(values.date ?? '');
+    const dk = key(values.device);
+    if (!dk || !date) return null;
+    const me = { id: values.id, device: values.device, date, item: RESET_ITEM };
+    const n = segment(me);
+    const prev = n ? resetLines().get(dk)[n - 1] : null;
+    const inside = r => isNum(r[k]) && String(r.date ?? '') <= date && (!prev || afterReset(r, prev));
+    const newest = list => list.reduce((m, r) => (!m || (cmp(String(r.date), String(m.date)) || r[k] - m[k]) >= 0 ? r : m), null);
+    const from = (table, source) => rowsOf(table, dk).filter(r => !isReset(r) && inside(r)).map(r => ({ ...r, source }));
+    const rows = [...from('readings', '抄表'), ...from('maintenance', '保養')];
+    const early = newest(rows.filter(r => String(r.date) < date));
+    const last = newest(rows.filter(r => String(r.date) < date || ((!me.id || String(r.id) < String(me.id)) && !(early && r[k] < early[k]))));
+    const d = device(values.device);
+    const t = d && latestReport(d);
+    const rep = t && { device: values.device, date: t.date, [k]: t[k], auto: true, source: '最新回報' };
+    const best = rep?.date && inside(rep) && (!last || (String(rep.date) >= String(last.date) && rep[k] >= last[k])) ? rep : last;
+    return best && { value: best[k], date: best.date, source: best.source };
+  }
+  // 保養表單的張數先填好（見 schema.js 的 calc）：只有計數器歸零才帶
+  const resetCount = (values, k) => (isReset(values) ? lastBefore(values, k)?.value ?? '' : '');
+
   function countCheck(values, k) {
+    if (isReset(values)) return resetCheck(values, k);
     if (!salesMode() || values.id) return '';
     const v = U.parseNum(String(values[k] ?? ''));
-    const any = v !== null && values.device ? previous({ ...values, [k]: v }, k) : null;
-    return any && v < any[k] ? `比上一次（${fmt(any[k])}，${shortDate(any.date)}）少，請再確認；真的沒錯請找管理員` : '';
+    const rec = { ...values, [k]: v };
+    const any = v !== null && values.device ? previous(rec, k) : null;
+    return any && total(rec, k) < total(any, k) ? `比上一次（${fmt(any[k])}，${shortDate(any.date)}）少，請再確認；真的沒錯請找管理員` : '';
   }
 
+  //   歸零後的第一次：不寫上次幾張，寫哪天歸零過；張數不比歸零前的少時，問是不是填成歸零前的
   function countNote(values, k, use = true) {
+    if (isReset(values)) {
+      const last = lastBefore(values, k);
+      return last ? `上次 ${fmt(last.value)}（${shortDate(last.date)}）\n${last.source}` : '';
+    }
     const v = U.parseNum(String(values[k] ?? ''));
     const rec = { ...values, [k]: v };
     const any = values.device ? previous(rec, k) : null;
     if (!any) return '';
-    const lastOf = p => `上次 ${fmt(p[k])}（${shortDate(p.date)}）`;
-    if (v !== null && v < any[k]) return { text: `${lastOf(any)}\n比上次少`, warn: true };
+    const n = segment(rec);
+    const z = n ? resetLines().get(key(rec.device))[n - 1] : null;
+    const lastOf = p => (z && !afterReset(p, z) ? `${shortDate(z.date)} 歸零過` : `上次 ${fmt(p[k])}（${shortDate(p.date)}）`);
+    if (v !== null && total(rec, k) < total(any, k)) return { text: `${lastOf(any)}\n比上次少${salesMode() ? '' : '，歸零過先補登'}`, warn: true };
+    if (v !== null && looksOld(rec, k, any)) return { text: `${lastOf(any)}\n是歸零前的張數嗎？`, warn: true };
     const prev = use ? billPrev(rec, k) : null;
     if (!prev) return lastOf(any);
-    return v === null ? lastOf(prev) : `${lastOf(prev)}\n使用量 ${fmt(v - prev[k])}`;
+    return v === null ? lastOf(prev) : `${lastOf(prev)}\n使用量 ${fmt(spent(prev, rec, k))}`;
   }
+  // 歸零後第一次填的張數，不比歸零前的少：可能還是抄到歸零前的（只提醒，不擋）
+  function looksOld(rec, k, any = previous(rec, k)) {
+    const n = segment(rec);
+    const z = n ? resetLines().get(key(rec.device))[n - 1] : null;
+    return !!z && !!any && !afterReset(any, z) && z.at[k] > 0 && rec[k] >= z.at[k];
+  }
+  // 抄表、保養存好之後的提醒：比上次少時寫去哪裡補登歸零；歸零後第一次填的不比歸零前的少
+  function countWarn(table, rec) {
+    const r = Store.get(table, rec.id); // 刪掉的不用提醒
+    if (!r || isReset(r) || salesMode()) return '';
+    const has = COUNTS.filter(([k]) => isNum(r[k]));
+    if (usage(r).some(x => x.less)) return '張數比上次少：打錯的話改回來；計數器歸零過的話，到設備詳情按「計數器歸零」補登';
+    return has.some(([k]) => looksOld(r, k)) ? '張數不比歸零前的少，再看一次是不是歸零前的張數' : '';
+  }
+  // 刪掉歸零時多寫一行
+  const resetRemoveNote = r => (isReset(r) ? '刪掉後，歸零後的張數會變成比上次少，那一段用量不算' : '');
+  // 從設備詳情登記計數器歸零：機器、項目帶好不能改，張數由表單帶（見 resetCount）
+  const canReset = () => !salesMode();
+  const resetForm = d => [{ device: d.code, item: RESET_ITEM }, { fixed: ['device', 'item'], once: true,
+    message: '日期填實際歸零那天，張數填歸零前最後的；已帶入最新的資料，故障讀不到時直接儲存' }];
 
   // ---------- 每個位置的用量：以「一期」算（兩次抄表之間），每月抄、一季抄、半年抄的都比得公平 ----------
   //   一筆抄表的用量＝那台機器這次減上一次抄表（中間保養填的張數不算分段，整期才不會少算）；算在抄表那天機器所在的位置
   //   一期幾個月：結算月份和上一次抄表的結算月份差幾個月；結算月份空白的起點只當上一次，不算一期；順便抄的跳過（見 isStart）
-  //   同一個位置同一個結算月份有好幾筆（換機那個月、倉庫）加起來；第一次抄表、比上次少的（換主機板）不算
+  //   同一個位置同一個結算月份有好幾筆（換機那個月、倉庫）加起來；第一次抄表、比上次少的不算；歸零過的接著算（見 spent）
   //   一次把全部的位置算好（位置頁每張卡片都要，一個一個找太慢）：Map(位置編號 → [{ month, months, bw, color, total }]，舊到新)
   const monthIndex = m => { const [y, mo] = String(m).split('-').map(Number); return y * 12 + mo - 1; };
   const usageByPlace = () => cached('usage', placeUsages);
@@ -940,7 +1107,7 @@ const Records = (() => {
       const last = {}; // 每一種張數上一次抄表的那一筆
       line.forEach(r => {
         if (!r.month && !isStart(r)) return;
-        const diffs = r.month ? COUNTS.map(([c]) => c).filter(c => isNum(r[c]) && last[c] && r[c] >= last[c][c]).map(c => [c, r[c] - last[c][c], last[c]]) : [];
+        const diffs = r.month ? COUNTS.map(([c]) => c).filter(c => isNum(r[c]) && last[c]).map(c => [c, spent(last[c], r, c), last[c]]).filter(x => x[1] >= 0) : [];
         if (diffs.length) {
           // 上一次是安裝當天的起點（沒有結算月份）：照日期換算幾個月
           const prev = diffs[0][2];
@@ -1093,19 +1260,20 @@ const Records = (() => {
   const installCounter = (points, date) => counterAt(points, date) || { bw: 0, color: 0, approx: true, zero: true };
   // 現在的張數：抄表、保養填的（points 最後一筆）和最新回報，日期新的那個；同一天用回報的
   //   回報的張數比最後一筆少（讀錯了）時不用回報的
-  function counterNow(points, rep) {
+  //   points 是累計的張數（見 totalLines），回報的也換成累計的再比
+  function counterNow(points, rep, code) {
     const last = points.at(-1) || null;
-    const r = rep?.date && (isNum(rep.bw) || isNum(rep.color)) ? { date: rep.date, bw: rep.bw, color: rep.color } : null;
+    const r = rep?.date && (isNum(rep.bw) || isNum(rep.color)) ? totals({ device: code, date: rep.date, bw: rep.bw, color: rep.color, auto: true }) : null;
     return r && (!last || (String(r.date) >= String(last.date) && meterTotal(r) >= meterTotal(last))) ? r : last;
   }
 
   // 每台機器的張數、保養、異動（總覽每個位置都要算）
   const consumeContext = () => cached('consume', () => ({
-    points: meterLines(),
-    works: groupBy(Store.list('maintenance'), 'device', byDate('date')),
+    points: totalLines(),
+    works: groupBy(Store.list('maintenance').filter(r => !isReset(r)), 'device', byDate('date')), // 歸零不是換耗材
     moves: moveLines(),
     devicesAt: devicesAt(),
-    items: Store.list('options').filter(o => o.list === '保養項目'),
+    items: Store.list('options').filter(o => o.list === '保養項目' && key(o.name) !== key(RESET_ITEM)),
   }));
 
   // 這個位置現在那台機器的耗材：[{ item, kind, life, lifeSet, avg, count, start, used, pct, eta, over, soon, approx }]
@@ -1119,7 +1287,7 @@ const Records = (() => {
     const d = here[0];
     const dk = key(d.code);
     const points = c.points.get(dk) || [];
-    const latest = counterNow(points, latestReport(d, list));
+    const latest = counterNow(points, latestReport(d, list), d.code);
     // 裝進這個位置那天（最後一次搬進來）；之前在別的地方換的不算
     const inAt = (c.moves.get(dk) || []).filter(m => key(m.to) === pk).at(-1) || null;
     const since = inAt ? String(inAt.date) : '';
@@ -1134,7 +1302,7 @@ const Records = (() => {
       // 每一次換（安裝那天當新的）的張數
       const marks = [...(inAt ? [{ date: inAt.date, install: true }] : []), ...reps.map(r => ({ date: r.date, install: false, rec: r }))]
         .map(m => {
-          const own = m.rec && COUNTS.some(([k]) => isNum(m.rec[k])) ? { bw: m.rec.bw, color: m.rec.color, approx: false }
+          const own = m.rec && COUNTS.some(([k]) => isNum(m.rec[k])) ? { bw: totals(m.rec).bw, color: totals(m.rec).color, approx: false }
             : m.install ? installCounter(points, m.date) : counterAt(points, m.date);
           return { ...m, pages: pagesBy(kind, own), approx: !!own?.approx, zero: !!own?.zero };
         });
@@ -1190,8 +1358,8 @@ const Records = (() => {
   // 這台上次換同一項（日期比較早的最後一筆，在哪裡換的都算；保養卡片、表單用 workStart 只算裝到這裡之後的）
   const prevWork = (r, c) => (key(r.item) ? (c.works.get(key(r.device)) || [])
     .filter(w => key(w.item) === key(r.item) && w.id !== r.id && String(w.date) < String(r.date)).at(-1) || null : null);
-  // 一筆保養那時候的張數：有填的用填的，沒填的照前後的抄表推算（approx）
-  const workCounter = (r, points) => (COUNTS.some(([k]) => isNum(r[k])) ? r : counterAt(points, r.date));
+  // 一筆保養那時候的張數（累計的，見 totalLines）：有填的用填的，沒填的照前後的抄表推算（approx）
+  const workCounter = (r, points) => (COUNTS.some(([k]) => isNum(r[k])) ? totals(r) : counterAt(points, r.date));
 
   // 這次換的使用量從哪裡算起（跟耗材一樣，見 consumablesAt）：裝到這個位置之後上一次換同一項；還沒換過的從裝進來那天算（安裝那天當新的）
   //   在別的地方換的不算；在倉庫、裝進來當天換的沒有起點；沒有異動的（補登的機器）只看上一次換
@@ -1214,9 +1382,9 @@ const Records = (() => {
   //   使用量：上次換同一項（還沒換過的從安裝那天）到這次印了幾張（見 workStart），黑白、彩色分開寫；那天沒填張數的照抄表推算，寫「約」
   //   算不出來的寫「—」；比上次少時橘字（推算的寫「—」）；這次沒填張數的不寫
   function workCols(r) {
-    const was = workStart(r, consumeContext())?.at || null;
+    const was = isReset(r) ? null : workStart(r, consumeContext())?.at || null; // 歸零那筆沒有使用量，只寫歸零前的張數
     return COUNTS.filter(([k]) => isNum(r[k])).map(([k, label]) => {
-      const diff = isNum(was?.[k]) ? r[k] - was[k] : null;
+      const diff = isNum(was?.[k]) ? total(r, k) - was[k] : null;
       return { label, ...useCell(was?.approx && diff < 0 ? null : diff, !!was?.approx), count: fmt(r[k]) };
     });
   }
@@ -1224,14 +1392,14 @@ const Records = (() => {
   // 保養表單上項目下面（兩行）：這台上次換這一項是哪天（還沒換過的寫安裝那天，見 workStart）、到現在印了幾張（填了張數用填的）、這個位置的平均
   //   比平均少很多（不到七成）時提醒：換得太快，可能機器有問題或耗材被拿走
   function itemNote(values) {
-    if (!values.device || !values.item || !values.date) return '';
+    if (!values.device || !values.item || !values.date || isReset(values)) return '';
     const c = consumeContext();
     const kind = itemKind(values.item);
     const start = workStart(values, c);
     if (!start) return '';
     const points = c.points.get(key(values.device)) || [];
     const typed = { bw: U.parseNum(String(values.bw ?? '')), color: U.parseNum(String(values.color ?? '')) };
-    const nowPages = isNum(typed.bw) || isNum(typed.color) ? pagesBy(kind, typed) : pagesBy(kind, counterAt(points, values.date));
+    const nowPages = isNum(typed.bw) || isNum(typed.color) ? pagesBy(kind, totals({ ...values, ...typed })) : pagesBy(kind, counterAt(points, values.date));
     const prevPages = pagesBy(kind, start.at);
     const avg = consumablesAt(locationAt(values.device, values.date), c).find(x => key(x.item) === key(values.item))?.avg ?? null;
     const head = `${start.install ? '安裝' : '上次換'} ${shortDate(start.date)}`;
@@ -1439,7 +1607,7 @@ const Records = (() => {
   // ---------- 保養、翻新 ----------
   // 保養卡片最下面一行：張數、備註的第一行
   function workNote(r) {
-    const text = [countsText(r), firstLine(r.note)].filter(Boolean).join('・');
+    const text = [`${isReset(r) ? '歸零前 ' : ''}${countsText(r)}`, firstLine(r.note)].filter(Boolean).join('・');
     return text ? { text, warn: false } : null;
   }
 
@@ -1771,7 +1939,7 @@ const Records = (() => {
   }
 
   return {
-    TABLES, DEVICE_TABLES, firstLine, noteLine, workLine, countCheck, device, of, latest, label, serialOf, fullLabel, deviceNote, nameNote, locationAt, recordCells, deviceText, describe, deviceOrder,
+    TABLES, DEVICE_TABLES, firstLine, noteLine, workLine, countCheck, itemCheck, isReset, resetCount, countWarn, resetRemoveNote, canReset, resetForm, device, of, latest, label, serialOf, fullLabel, deviceNote, nameNote, locationAt, recordCells, deviceText, describe, deviceOrder,
     place, placeName, placeText, placeSub, machinesAt, slotNote, slotCheck, deviceSlotCheck, crowdNote, stockCheck, crowdedPlaces, keepOldName, placeByName, movesAt, staysAt, spanText, recordsAt,
     hasMoves, moveTitle, syncLocations, freeFirst, moveStatus, deviceStatus, applyMoveStatus, placeBefore,
     moveDevices, movePlaces, moveDevicesNote, movePlacesNote, moveTypeCheck, moveToCheck, moveDeviceCheck, moveTypeFor, moveTypeAt,

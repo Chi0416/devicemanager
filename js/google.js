@@ -167,7 +167,7 @@ const Google = (() => {
   //   不加標題（是 text/plain），瀏覽器不用先問能不能跨網域；程式說登入過期時清掉權杖，要使用者重新登入
   async function script(url, data) {
     if (!hasToken()) throw new GoogleError('需要重新連線 Google', 'need_login');
-    if (!(await trusted(url))) throw new GoogleError('這不是我們的總部，請找管理員重新複製邀請連結', 'not_hq');
+    if (!(await trusted(url))) throw new GoogleError('這不是我們的總部，請找總部重新複製邀請連結', 'not_hq');
     let res;
     try {
       res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...data, token: token.accessToken }) });
@@ -177,7 +177,7 @@ const Google = (() => {
     let json;
     try { json = await res.json(); } catch (_) {
       // 回來的不是 JSON：網址不對，或部署時「誰可以存取」不是「任何人」（Google 回登入頁）
-      throw new GoogleError('總部的網址打不開，請找管理員確認試算表上的程式有部署好', 'api');
+      throw new GoogleError('總部的網址打不開，請找總部確認試算表上的程式有部署好', 'api');
     }
     if (json.login) {
       clearToken();
